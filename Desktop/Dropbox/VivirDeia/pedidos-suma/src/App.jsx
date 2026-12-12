@@ -248,7 +248,7 @@ export default function App() {
         <div className="bg-white w-full max-w-md rounded-2xl shadow-lg border border-gray-200 p-6">
           <div className="flex flex-col items-center text-center mb-6">
             <LogoSuma className="w-16 h-16 mb-3" />
-            <h1 className="text-xl font-bold text-gray-900">Pedidos Internos SUMA</h1>
+            <h1 className="text-xl font-bold text-gray-900">Pedidos Internos SUMA Écija</h1>
             <p className="text-sm text-gray-500">Selecciona tu supermercado e introduce la clave</p>
           </div>
 

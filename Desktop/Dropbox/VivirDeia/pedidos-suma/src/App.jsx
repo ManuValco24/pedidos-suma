@@ -15,9 +15,9 @@ import {
 
 // 👇 CAMBIA AQUÍ LOS NOMBRES DE LOS SUPERMERCADOS (se actualizan en toda la web)
 const NOMBRES_TIENDAS = {
-  super1: 'PEPE',
-  super2: 'JUAN',
-  super3: 'MANOLO',
+  super1: 'GARCILASO',
+  super2: 'CAVA',
+  super3: 'SAN BENITO',
 };
 
 // 👇 CAMBIA AQUÍ LAS CONTRASEÑAS
@@ -28,7 +28,7 @@ const PASSWORDS = {
 };
 
 const STORAGE_TIENDA_KEY = 'suma_tienda_guardada';
-const UNA_HORA_MS = 60 * 60 * 1000;
+const UNA_HORA_MS = 24 * 60 * 60 * 1000;
 
 function LogoSuma({ className = 'w-11 h-11' }) {
   return (

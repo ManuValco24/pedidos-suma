@@ -17,7 +17,7 @@ import {
 const NOMBRES_TIENDAS = {
   super1: 'GARCILASO',
   super2: 'CAVA',
-  super3: 'SAN BENITO',
+  super3: 'MANOLO',
 };
 
 // 👇 CAMBIA AQUÍ LAS CONTRASEÑAS

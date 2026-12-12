@@ -408,7 +408,7 @@ export default function App() {
                   {preparados.length > 0 && (
                     <div className="pt-2 mt-2 border-t border-dashed border-gray-200 space-y-1">
                       <div className="text-[11px] font-semibold uppercase text-gray-400 px-1">
-                        Ya preparados (desaparecen a la hora)
+                        Ya preparados (desaparecen a las 24 horas)
                       </div>
                       {preparados.map((item) => (
                         <div

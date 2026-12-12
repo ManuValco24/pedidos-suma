@@ -15,8 +15,8 @@ import {
 
 // 👇 CAMBIA AQUÍ LOS NOMBRES DE LOS SUPERMERCADOS (se actualizan en toda la web)
 const NOMBRES_TIENDAS = {
-  super1: 'GARCILASO',
-  super2: 'CAVA',
+  super1: 'PEPE',
+  super2: 'JUAN',
   super3: 'MANOLO',
 };
 

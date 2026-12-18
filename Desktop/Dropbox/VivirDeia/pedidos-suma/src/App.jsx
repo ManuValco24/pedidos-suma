@@ -111,11 +111,13 @@ export default function App() {
   const [mostrarBotonBajar, setMostrarBotonBajar] = useState(false);
   const [sonidoActivo, setSonidoActivo] = useState(false);
   const [modoObrador, setModoObrador] = useState(false);
+  const [pantallaActiva, setPantallaActiva] = useState(false);
   const [copiadoTienda, setCopiadoTienda] = useState(null);
   const [actualizadosRecientes, setActualizadosRecientes] = useState({});
 
   const sonidoRef = useRef(sonidoActivo);
   const tiendaRef = useRef(tiendaActiva);
+  const wakeLockRef = useRef(null);
   const audioCtxRef = useRef(null);
   const finChatRef = useRef(null);
   const chatScrollRef = useRef(null);
@@ -140,6 +142,68 @@ export default function App() {
       setSonidoActivo(false);
       setModoObrador(false);
     }
+  }, [tiendaActiva]);
+
+  // Mantener pantalla encendida solo en GARCILASO (super1)
+  useEffect(() => {
+    let cancelado = false;
+
+    const liberarWakeLock = async () => {
+      try {
+        if (wakeLockRef.current) {
+          await wakeLockRef.current.release();
+          wakeLockRef.current = null;
+        }
+      } catch (_) {}
+      if (!cancelado) setPantallaActiva(false);
+    };
+
+    const pedirWakeLock = async () => {
+      if (tiendaActiva !== 'super1') return;
+      if (!('wakeLock' in navigator)) return;
+      if (document.visibilityState !== 'visible') return;
+
+      try {
+        if (wakeLockRef.current) return;
+        const sentinel = await navigator.wakeLock.request('screen');
+        if (cancelado) {
+          await sentinel.release();
+          return;
+        }
+        wakeLockRef.current = sentinel;
+        setPantallaActiva(true);
+
+        sentinel.addEventListener('release', () => {
+          wakeLockRef.current = null;
+          if (!cancelado) setPantallaActiva(false);
+        });
+      } catch (_) {
+        if (!cancelado) setPantallaActiva(false);
+      }
+    };
+
+    if (tiendaActiva === 'super1') {
+      pedirWakeLock();
+    } else {
+      liberarWakeLock();
+    }
+
+    const onVisibilityChange = () => {
+      if (tiendaActiva !== 'super1') return;
+      if (document.visibilityState === 'visible') {
+        pedirWakeLock();
+      } else {
+        liberarWakeLock();
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      cancelado = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      liberarWakeLock();
+    };
   }, [tiendaActiva]);
 
   // Tecla Esc para cerrar el modal de confirmación
@@ -641,6 +705,11 @@ export default function App() {
               <span className="text-[11px] font-semibold bg-red-50 text-[#E31E24] px-2 py-0.5 rounded-full">
                 {SECCION_ACTIVA}
               </span>
+              {tiendaActiva === 'super1' && pantallaActiva && (
+                <span className="text-[11px] font-semibold bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded-full">
+                  Pantalla activa
+                </span>
+              )}
             </div>
             <span
               className={`text-xs font-medium flex items-center gap-1 ${

@@ -15,7 +15,9 @@ import {
   Ban,
   RefreshCw,
   Undo2,
-  ChevronDown
+  ChevronDown,
+  Copy,
+  Type
 } from 'lucide-react';
 
 // 👇 CAMBIA AQUÍ LOS NOMBRES DE LOS SUPERMERCADOS (se actualizan en toda la web)
@@ -31,6 +33,9 @@ const PASSWORDS = {
   super2: 'suma12',
   super3: 'suma123',
 };
+
+const SECCION_ACTIVA = 'Carnicería / Precocinados';
+const CHIPS_RAPIDOS = ['1 kg', '2 uds', 'bandeja', 'caja'];
 
 const STORAGE_TIENDA_KEY = 'suma_tienda_guardada';
 const VEINTICUATRO_HORAS_MS = 24 * 60 * 60 * 1000;
@@ -71,13 +76,11 @@ function LogoSuma({ className = 'w-11 h-11' }) {
   );
 }
 
-// Compatibilidad con registros antiguos que no tenían columna "estado"
 const getEstadoPedido = (p) => {
   if (p.estado) return p.estado;
   return p.preparado ? 'preparado' : 'pendiente';
 };
 
-// Orden estable por fecha de creación e id
 const ordenarPorCreacion = (a, b) => {
   const diff = (a.creado_en || 0) - (b.creado_en || 0);
   if (diff !== 0) return diff;
@@ -102,24 +105,21 @@ export default function App() {
   const [mensajesCentral, setMensajesCentral] = useState({ super2: '', super3: '' });
   const [ahora, setAhora] = useState(Date.now());
 
-  // Estado de conexión y recarga manual
-  const [estadoConexion, setEstadoConexion] = useState('conectando'); // conectando | conectado | desconectado
+  const [estadoConexion, setEstadoConexion] = useState('conectando');
   const [recargando, setRecargando] = useState(false);
-
-  // Modal de confirmación personalizado (sustituye window.confirm)
   const [modalConfirm, setModalConfirm] = useState(null);
-
-  // Botón de bajar al último mensaje en tiendas
   const [mostrarBotonBajar, setMostrarBotonBajar] = useState(false);
-
-  // Sonido apagado por defecto en todas las tiendas y guardado individualmente
   const [sonidoActivo, setSonidoActivo] = useState(false);
+  const [modoObrador, setModoObrador] = useState(false);
+  const [copiadoTienda, setCopiadoTienda] = useState(null);
+  const [actualizadosRecientes, setActualizadosRecientes] = useState({});
 
   const sonidoRef = useRef(sonidoActivo);
   const tiendaRef = useRef(tiendaActiva);
   const audioCtxRef = useRef(null);
   const finChatRef = useRef(null);
   const chatScrollRef = useRef(null);
+  const inputTiendaRef = useRef(null);
 
   useEffect(() => {
     sonidoRef.current = sonidoActivo;
@@ -132,12 +132,36 @@ export default function App() {
       return;
     }
     try {
-      const guardado = localStorage.getItem(`suma_sonido_${tiendaActiva}`);
-      setSonidoActivo(guardado === 'true');
+      const guardadoSonido = localStorage.getItem(`suma_sonido_${tiendaActiva}`);
+      setSonidoActivo(guardadoSonido === 'true');
+      const guardadoObrador = localStorage.getItem(`suma_obrador_${tiendaActiva}`);
+      setModoObrador(guardadoObrador === 'true');
     } catch (_) {
       setSonidoActivo(false);
+      setModoObrador(false);
     }
   }, [tiendaActiva]);
+
+  // Tecla Esc para cerrar el modal de confirmación
+  useEffect(() => {
+    if (!modalConfirm) return;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setModalConfirm(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [modalConfirm]);
+
+  const marcarActualizadoReciente = useCallback((id) => {
+    setActualizadosRecientes((prev) => ({ ...prev, [id]: true }));
+    setTimeout(() => {
+      setActualizadosRecientes((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    }, 4500);
+  }, []);
 
   const reproducirBeep = useCallback((frecuencia = 880, duracion = 0.22) => {
     try {
@@ -163,10 +187,19 @@ export default function App() {
     } catch (_) {}
   }, []);
 
-  const tocarAviso = useCallback(() => {
-    if (!sonidoRef.current) return;
-    reproducirBeep(880, 0.25);
-  }, [reproducirBeep]);
+  const tocarAvisoPorTienda = useCallback(
+    (tiendaOrigen, esCentral) => {
+      if (!sonidoRef.current) return;
+      if (esCentral) {
+        reproducirBeep(784, 0.2);
+        return;
+      }
+      // Tono distinto para distinguir CAVA y SAN BENITO en central
+      const freq = tiendaOrigen === 'super3' ? 1046 : 880;
+      reproducirBeep(freq, 0.25);
+    },
+    [reproducirBeep]
+  );
 
   const toggleSonido = () => {
     const nuevoValor = !sonidoActivo;
@@ -176,9 +209,18 @@ export default function App() {
         localStorage.setItem(`suma_sonido_${tiendaActiva}`, String(nuevoValor));
       } catch (_) {}
     }
-    // Al activar, desbloquea AudioContext y da un beep suave de prueba
     if (nuevoValor) {
       reproducirBeep(660, 0.14);
+    }
+  };
+
+  const toggleModoObrador = () => {
+    const nuevoValor = !modoObrador;
+    setModoObrador(nuevoValor);
+    if (tiendaActiva) {
+      try {
+        localStorage.setItem(`suma_obrador_${tiendaActiva}`, String(nuevoValor));
+      } catch (_) {}
     }
   };
 
@@ -220,15 +262,21 @@ export default function App() {
               nuevo.tienda === actual &&
               nuevo.autor === 'central';
 
-            if (esParaCentral || esParaTienda) {
-              tocarAviso();
+            if (esParaCentral) {
+              tocarAvisoPorTienda(nuevo.tienda, false);
+            } else if (esParaTienda) {
+              tocarAvisoPorTienda(nuevo.tienda, true);
             }
           } else if (payload.eventType === 'UPDATE') {
+            const actualizado = payload.new;
             setPedidos((prev) =>
               prev
-                .map((p) => (p.id === payload.new.id ? payload.new : p))
+                .map((p) => (p.id === actualizado.id ? actualizado : p))
                 .sort(ordenarPorCreacion)
             );
+            if (tiendaRef.current === actualizado.tienda && actualizado.autor !== 'central') {
+              marcarActualizadoReciente(actualizado.id);
+            }
           } else if (payload.eventType === 'DELETE') {
             setPedidos((prev) => prev.filter((p) => p.id !== payload.old.id));
           }
@@ -247,12 +295,36 @@ export default function App() {
     return () => {
       supabase.removeChannel(canal);
     };
-  }, [cargarPedidos, tocarAviso]);
+  }, [cargarPedidos, tocarAvisoPorTienda, marcarActualizadoReciente]);
 
   useEffect(() => {
     const intervalo = setInterval(() => setAhora(Date.now()), 15000);
     return () => clearInterval(intervalo);
   }, []);
+
+  const pedidosVigentes = pedidos.filter((p) => {
+    const estado = getEstadoPedido(p);
+    if (estado === 'pendiente' || !p.preparado_en) return true;
+    return ahora - p.preparado_en < VEINTICUATRO_HORAS_MS;
+  });
+
+  // Título dinámico de la pestaña en Central
+  useEffect(() => {
+    if (tiendaActiva === 'super1') {
+      const totalPendientes = pedidosVigentes.filter(
+        (p) =>
+          (p.tienda === 'super2' || p.tienda === 'super3') &&
+          p.autor !== 'central' &&
+          getEstadoPedido(p) === 'pendiente'
+      ).length;
+      document.title =
+        totalPendientes > 0
+          ? `(${totalPendientes}) Pedidos SUMA Écija`
+          : 'Pedidos SUMA Écija';
+    } else {
+      document.title = 'Pedidos SUMA Écija';
+    }
+  }, [tiendaActiva, pedidosVigentes]);
 
   useEffect(() => {
     if (tiendaActiva === 'super2' || tiendaActiva === 'super3') {
@@ -293,6 +365,14 @@ export default function App() {
       localStorage.removeItem(STORAGE_TIENDA_KEY);
     } catch (_) {}
     setTiendaActiva(null);
+  };
+
+  const insertarChip = (chip) => {
+    setMensaje((prev) => {
+      const limpio = prev.trim();
+      return limpio ? `${limpio} ${chip}` : `${chip} `;
+    });
+    inputTiendaRef.current?.focus();
   };
 
   const enviarPedido = async (e) => {
@@ -433,11 +513,35 @@ export default function App() {
     aplicarEstadoPedido(pedido, nuevoEstado);
   };
 
-  const pedidosVigentes = pedidos.filter((p) => {
-    const estado = getEstadoPedido(p);
-    if (estado === 'pendiente' || !p.preparado_en) return true;
-    return ahora - p.preparado_en < VEINTICUATRO_HORAS_MS;
-  });
+  const copiarResumenTienda = async (tiendaKey, pendientes, gestionados) => {
+    const lineas = [`*${NOMBRES_TIENDAS[tiendaKey]} (${SECCION_ACTIVA})*`];
+    if (pendientes.length > 0) {
+      lineas.push('Pendientes:');
+      pendientes.forEach((p) => lineas.push(`• ${p.producto}`));
+    }
+    const preparados = gestionados.filter((p) => getEstadoPedido(p) === 'preparado');
+    const sinStock = gestionados.filter((p) => getEstadoPedido(p) === 'no_hay');
+    if (preparados.length > 0) {
+      lineas.push('Preparados:');
+      preparados.forEach((p) => lineas.push(`• ${p.producto}`));
+    }
+    if (sinStock.length > 0) {
+      lineas.push('No hay:');
+      sinStock.forEach((p) => lineas.push(`• ${p.producto}`));
+    }
+    if (lineas.length === 1) {
+      lineas.push('Sin pedidos registrados.');
+    }
+
+    const texto = lineas.join('\n');
+    try {
+      await navigator.clipboard.writeText(texto);
+      setCopiadoTienda(tiendaKey);
+      setTimeout(() => setCopiadoTienda(null), 2000);
+    } catch (_) {
+      alert('No se pudo copiar al portapapeles.');
+    }
+  };
 
   const formatearHora = (ts) =>
     new Date(ts).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
@@ -456,7 +560,10 @@ export default function App() {
           <div className="flex flex-col items-center text-center mb-6">
             <LogoSuma className="w-16 h-16 mb-3" />
             <h1 className="text-xl font-bold text-gray-900">Pedidos Internos SUMA Écija</h1>
-            <p className="text-sm text-gray-500">Selecciona tu supermercado e introduce la clave</p>
+            <p className="text-xs font-semibold text-[#E31E24] uppercase tracking-wide mt-1">
+              {SECCION_ACTIVA}
+            </p>
+            <p className="text-sm text-gray-500 mt-1">Selecciona tu supermercado e introduce la clave</p>
           </div>
 
           <form onSubmit={handleLogin} className="space-y-4">
@@ -530,7 +637,12 @@ export default function App() {
         <div className="flex items-center gap-3">
           <LogoSuma className="w-9 h-9" />
           <div>
-            <h1 className="font-bold text-gray-900 text-base leading-tight">{nombreTiendaActual}</h1>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h1 className="font-bold text-gray-900 text-base leading-tight">{nombreTiendaActual}</h1>
+              <span className="text-[11px] font-semibold bg-red-50 text-[#E31E24] px-2 py-0.5 rounded-full">
+                {SECCION_ACTIVA}
+              </span>
+            </div>
             <span
               className={`text-xs font-medium flex items-center gap-1 ${
                 estadoConexion === 'conectado'
@@ -559,6 +671,19 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            onClick={toggleModoObrador}
+            className={`p-2 rounded-lg border cursor-pointer flex items-center gap-1 text-xs font-semibold ${
+              modoObrador
+                ? 'border-[#E31E24] bg-red-50 text-[#E31E24]'
+                : 'border-gray-200 text-gray-600 hover:bg-gray-50'
+            }`}
+            title="Activar o desactivar letra grande (modo obrador)"
+          >
+            <Type className="w-4 h-4" />
+            <span className="hidden md:inline">Obrador</span>
+          </button>
+
           <button
             onClick={() => cargarPedidos(true)}
             className="p-2 rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-50 cursor-pointer"
@@ -618,13 +743,24 @@ export default function App() {
                 key={tiendaKey}
                 className="bg-white rounded-xl border border-gray-200 shadow-sm flex flex-col overflow-hidden"
               >
-                <div className="bg-[#E31E24] text-white px-3.5 py-2 flex items-center justify-between">
+                <div className="bg-[#E31E24] text-white px-3.5 py-2 flex items-center justify-between gap-2">
                   <h2 className="font-bold text-sm sm:text-base">
                     Pedidos {NOMBRES_TIENDAS[tiendaKey]}
                   </h2>
-                  <span className="bg-white text-[#E31E24] text-xs font-extrabold px-2 py-0.5 rounded-full">
-                    {pendientes.length} pendientes
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => copiarResumenTienda(tiendaKey, pendientes, gestionados)}
+                      className="bg-white/15 hover:bg-white/25 text-white text-[11px] font-semibold px-2 py-0.5 rounded-full flex items-center gap-1 cursor-pointer"
+                      title="Copiar resumen para WhatsApp"
+                    >
+                      <Copy className="w-3 h-3" />
+                      {copiadoTienda === tiendaKey ? 'Copiado' : 'Resumen'}
+                    </button>
+                    <span className="bg-white text-[#E31E24] text-xs font-extrabold px-2 py-0.5 rounded-full">
+                      {pendientes.length} pendientes
+                    </span>
+                  </div>
                 </div>
 
                 <div className="p-2 space-y-1.5 flex-1 overflow-y-auto min-h-[260px]">
@@ -643,7 +779,11 @@ export default function App() {
                         <span className="text-[11px] font-mono text-gray-400 shrink-0">
                           {formatearHora(item.creado_en)}
                         </span>
-                        <span className="font-semibold text-gray-900 text-sm sm:text-base break-words">
+                        <span
+                          className={`font-semibold text-gray-900 break-words ${
+                            modoObrador ? 'text-lg sm:text-xl' : 'text-sm sm:text-base'
+                          }`}
+                        >
                           {item.producto}
                         </span>
                       </div>
@@ -699,7 +839,11 @@ export default function App() {
                               ) : (
                                 <XCircle className="w-4 h-4 text-amber-600 shrink-0" />
                               )}
-                              <span className="text-sm text-gray-600 line-through truncate">
+                              <span
+                                className={`text-gray-600 line-through truncate ${
+                                  modoObrador ? 'text-base' : 'text-sm'
+                                }`}
+                              >
                                 {item.producto}
                               </span>
                             </div>
@@ -809,6 +953,7 @@ export default function App() {
               .map((item) => {
                 const esCentral = item.autor === 'central';
                 const estado = getEstadoPedido(item);
+                const reciente = Boolean(actualizadosRecientes[item.id]);
 
                 if (esCentral) {
                   return (
@@ -817,7 +962,9 @@ export default function App() {
                         <div className="text-[10px] font-bold text-blue-600 uppercase mb-0.5">
                           {NOMBRES_TIENDAS.super1} (Central)
                         </div>
-                        <p className="text-sm sm:text-base font-medium break-words">{item.producto}</p>
+                        <p className={`font-medium break-words ${modoObrador ? 'text-lg' : 'text-sm sm:text-base'}`}>
+                          {item.producto}
+                        </p>
                         <div className="flex justify-end mt-1 text-[11px] text-blue-500">
                           {formatearHora(item.creado_en)}
                         </div>
@@ -829,7 +976,9 @@ export default function App() {
                 return (
                   <div key={item.id} className="flex justify-end">
                     <div
-                      className={`max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2 shadow-sm border transition-colors duration-300 ${
+                      className={`max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2 shadow-sm border transition-all duration-300 ${
+                        reciente ? 'ring-2 ring-[#E31E24]/40' : ''
+                      } ${
                         estado === 'preparado'
                           ? 'bg-emerald-50 border-emerald-300 text-gray-800'
                           : estado === 'no_hay'
@@ -841,9 +990,9 @@ export default function App() {
                     >
                       <div className="flex items-start justify-between gap-3">
                         <p
-                          className={`text-sm sm:text-base font-medium break-words ${
-                            estado === 'eliminado' ? 'line-through text-gray-500' : ''
-                          }`}
+                          className={`font-medium break-words ${
+                            modoObrador ? 'text-lg' : 'text-sm sm:text-base'
+                          } ${estado === 'eliminado' ? 'line-through text-gray-500' : ''}`}
                         >
                           {item.producto}
                         </p>
@@ -856,7 +1005,10 @@ export default function App() {
                           <Trash2 className="w-4 h-4" />
                         </button>
                       </div>
-                      <div className="flex items-center justify-end gap-2 mt-1 text-[11px]">
+                      <div className="flex items-center justify-end gap-2 mt-1 text-[11px] flex-wrap">
+                        {reciente && estado !== 'pendiente' && (
+                          <span className="text-[#E31E24] font-semibold">Actualizado ahora</span>
+                        )}
                         <span className="text-gray-400">{formatearHora(item.creado_en)}</span>
                         {estado === 'preparado' && (
                           <span className="text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded font-semibold flex items-center gap-0.5">
@@ -888,33 +1040,46 @@ export default function App() {
             <button
               type="button"
               onClick={bajarAlFinal}
-              className="absolute bottom-20 right-4 bg-white border border-gray-300 shadow-md rounded-full p-2 text-gray-700 hover:text-[#E31E24] cursor-pointer"
+              className="absolute bottom-24 right-4 bg-white border border-gray-300 shadow-md rounded-full p-2 text-gray-700 hover:text-[#E31E24] cursor-pointer"
               title="Bajar al último mensaje"
             >
               <ChevronDown className="w-5 h-5" />
             </button>
           )}
 
-          <form
-            onSubmit={enviarPedido}
-            className="p-3 bg-white border-t border-gray-200 flex items-center gap-2"
-          >
-            <input
-              type="text"
-              value={mensaje}
-              onChange={(e) => setMensaje(e.target.value)}
-              placeholder="Escribe producto y cantidad y pulsa Intro..."
-              className="flex-1 bg-[#F5F6F7] border border-gray-300 rounded-full px-4 py-2.5 text-sm sm:text-base focus:outline-none focus:border-[#E31E24] focus:bg-white"
-              autoFocus
-            />
-            <button
-              type="submit"
-              className="bg-[#E31E24] hover:bg-red-700 text-white p-3 rounded-full transition cursor-pointer shrink-0"
-              title="Enviar pedido"
-            >
-              <Send className="w-4 h-4" />
-            </button>
-          </form>
+          <div className="bg-white border-t border-gray-200">
+            <div className="px-3 pt-2 flex items-center gap-1.5 overflow-x-auto">
+              {CHIPS_RAPIDOS.map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  onClick={() => insertarChip(chip)}
+                  className="text-[11px] font-semibold bg-gray-100 hover:bg-red-50 hover:text-[#E31E24] text-gray-700 px-2.5 py-1 rounded-full border border-gray-200 transition cursor-pointer shrink-0"
+                >
+                  + {chip}
+                </button>
+              ))}
+            </div>
+
+            <form onSubmit={enviarPedido} className="p-3 pt-2 flex items-center gap-2">
+              <input
+                ref={inputTiendaRef}
+                type="text"
+                value={mensaje}
+                onChange={(e) => setMensaje(e.target.value)}
+                placeholder="Escribe producto y cantidad y pulsa Intro..."
+                className="flex-1 bg-[#F5F6F7] border border-gray-300 rounded-full px-4 py-2.5 text-sm sm:text-base focus:outline-none focus:border-[#E31E24] focus:bg-white"
+                autoFocus
+              />
+              <button
+                type="submit"
+                className="bg-[#E31E24] hover:bg-red-700 text-white p-3 rounded-full transition cursor-pointer shrink-0"
+                title="Enviar pedido"
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            </form>
+          </div>
         </main>
       )}
 

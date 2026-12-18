@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { supabase } from './supabaseClient';
 import {
   Check,
@@ -12,7 +12,10 @@ import {
   Volume2,
   VolumeX,
   XCircle,
-  Ban
+  Ban,
+  RefreshCw,
+  Undo2,
+  ChevronDown
 } from 'lucide-react';
 
 // 👇 CAMBIA AQUÍ LOS NOMBRES DE LOS SUPERMERCADOS (se actualizan en toda la web)
@@ -74,6 +77,13 @@ const getEstadoPedido = (p) => {
   return p.preparado ? 'preparado' : 'pendiente';
 };
 
+// Orden estable por fecha de creación e id
+const ordenarPorCreacion = (a, b) => {
+  const diff = (a.creado_en || 0) - (b.creado_en || 0);
+  if (diff !== 0) return diff;
+  return String(a.id).localeCompare(String(b.id));
+};
+
 export default function App() {
   const [tiendaActiva, setTiendaActiva] = useState(() => {
     try {
@@ -92,12 +102,24 @@ export default function App() {
   const [mensajesCentral, setMensajesCentral] = useState({ super2: '', super3: '' });
   const [ahora, setAhora] = useState(Date.now());
 
+  // Estado de conexión y recarga manual
+  const [estadoConexion, setEstadoConexion] = useState('conectando'); // conectando | conectado | desconectado
+  const [recargando, setRecargando] = useState(false);
+
+  // Modal de confirmación personalizado (sustituye window.confirm)
+  const [modalConfirm, setModalConfirm] = useState(null);
+
+  // Botón de bajar al último mensaje en tiendas
+  const [mostrarBotonBajar, setMostrarBotonBajar] = useState(false);
+
   // Sonido apagado por defecto en todas las tiendas y guardado individualmente
   const [sonidoActivo, setSonidoActivo] = useState(false);
 
   const sonidoRef = useRef(sonidoActivo);
   const tiendaRef = useRef(tiendaActiva);
+  const audioCtxRef = useRef(null);
   const finChatRef = useRef(null);
+  const chatScrollRef = useRef(null);
 
   useEffect(() => {
     sonidoRef.current = sonidoActivo;
@@ -117,6 +139,35 @@ export default function App() {
     }
   }, [tiendaActiva]);
 
+  const reproducirBeep = useCallback((frecuencia = 880, duracion = 0.22) => {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!audioCtxRef.current) {
+        audioCtxRef.current = new AudioCtx();
+      }
+      const ctx = audioCtxRef.current;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(frecuencia, ctx.currentTime);
+      gain.gain.setValueAtTime(0.08, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + duracion);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + duracion);
+    } catch (_) {}
+  }, []);
+
+  const tocarAviso = useCallback(() => {
+    if (!sonidoRef.current) return;
+    reproducirBeep(880, 0.25);
+  }, [reproducirBeep]);
+
   const toggleSonido = () => {
     const nuevoValor = !sonidoActivo;
     setSonidoActivo(nuevoValor);
@@ -125,35 +176,28 @@ export default function App() {
         localStorage.setItem(`suma_sonido_${tiendaActiva}`, String(nuevoValor));
       } catch (_) {}
     }
+    // Al activar, desbloquea AudioContext y da un beep suave de prueba
+    if (nuevoValor) {
+      reproducirBeep(660, 0.14);
+    }
   };
 
-  const tocarAviso = () => {
-    if (!sonidoRef.current) return;
-    try {
-      const ctx = new (window.AudioContext || window.webkitAudioContext)();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(880, ctx.currentTime);
-      gain.gain.setValueAtTime(0.08, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start();
-      osc.stop(ctx.currentTime + 0.25);
-    } catch (_) {}
-  };
+  const cargarPedidos = useCallback(async (mostrarSpinner = false) => {
+    if (mostrarSpinner) setRecargando(true);
+    const { data, error } = await supabase
+      .from('pedidos')
+      .select('*')
+      .order('creado_en', { ascending: true });
+    if (!error && data) {
+      setPedidos(data.sort(ordenarPorCreacion));
+    }
+    if (mostrarSpinner) {
+      setTimeout(() => setRecargando(false), 300);
+    }
+  }, []);
 
   useEffect(() => {
-    const cargarPedidos = async () => {
-      const { data } = await supabase
-        .from('pedidos')
-        .select('*')
-        .order('creado_en', { ascending: true });
-      if (data) setPedidos(data);
-    };
-
-    cargarPedidos();
+    cargarPedidos(false);
 
     const canal = supabase
       .channel('pedidos-realtime')
@@ -164,10 +208,11 @@ export default function App() {
           if (payload.eventType === 'INSERT') {
             const nuevo = payload.new;
             setPedidos((prev) =>
-              prev.some((p) => p.id === nuevo.id) ? prev : [...prev, nuevo]
+              prev.some((p) => p.id === nuevo.id)
+                ? prev
+                : [...prev, nuevo].sort(ordenarPorCreacion)
             );
 
-            // Solo avisa si el mensaje/pedido va dirigido a esta tienda
             const actual = tiendaRef.current;
             const esParaCentral = actual === 'super1' && nuevo.autor !== 'central';
             const esParaTienda =
@@ -180,19 +225,29 @@ export default function App() {
             }
           } else if (payload.eventType === 'UPDATE') {
             setPedidos((prev) =>
-              prev.map((p) => (p.id === payload.new.id ? payload.new : p))
+              prev
+                .map((p) => (p.id === payload.new.id ? payload.new : p))
+                .sort(ordenarPorCreacion)
             );
           } else if (payload.eventType === 'DELETE') {
             setPedidos((prev) => prev.filter((p) => p.id !== payload.old.id));
           }
         }
       )
-      .subscribe();
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          setEstadoConexion('conectado');
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          setEstadoConexion('desconectado');
+        } else {
+          setEstadoConexion('conectando');
+        }
+      });
 
     return () => {
       supabase.removeChannel(canal);
     };
-  }, []);
+  }, [cargarPedidos, tocarAviso]);
 
   useEffect(() => {
     const intervalo = setInterval(() => setAhora(Date.now()), 15000);
@@ -201,9 +256,23 @@ export default function App() {
 
   useEffect(() => {
     if (tiendaActiva === 'super2' || tiendaActiva === 'super3') {
-      finChatRef.current?.scrollIntoView({ behavior: 'smooth' });
+      if (!mostrarBotonBajar) {
+        finChatRef.current?.scrollIntoView({ behavior: 'smooth' });
+      }
     }
-  }, [pedidos, tiendaActiva]);
+  }, [pedidos, tiendaActiva, mostrarBotonBajar]);
+
+  const handleScrollChat = () => {
+    const el = chatScrollRef.current;
+    if (!el) return;
+    const distanciaAbajo = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setMostrarBotonBajar(distanciaAbajo > 120);
+  };
+
+  const bajarAlFinal = () => {
+    finChatRef.current?.scrollIntoView({ behavior: 'smooth' });
+    setMostrarBotonBajar(false);
+  };
 
   const handleLogin = (e) => {
     e.preventDefault();
@@ -255,8 +324,11 @@ export default function App() {
 
     if (data) {
       setPedidos((prev) =>
-        prev.some((p) => p.id === data.id) ? prev : [...prev, data]
+        prev.some((p) => p.id === data.id)
+          ? prev
+          : [...prev, data].sort(ordenarPorCreacion)
       );
+      bajarAlFinal();
     }
   };
 
@@ -289,13 +361,14 @@ export default function App() {
 
     if (data) {
       setPedidos((prev) =>
-        prev.some((p) => p.id === data.id) ? prev : [...prev, data]
+        prev.some((p) => p.id === data.id)
+          ? prev
+          : [...prev, data].sort(ordenarPorCreacion)
       );
     }
   };
 
-  const borrarPedidoTienda = async (id) => {
-    if (!window.confirm('¿Seguro que quieres borrar este mensaje?')) return;
+  const ejecutarBorradoReal = async (id) => {
     const { error } = await supabase.from('pedidos').delete().eq('id', id);
     if (error) {
       alert('No se pudo borrar el pedido: ' + error.message);
@@ -304,23 +377,30 @@ export default function App() {
     setPedidos((prev) => prev.filter((p) => p.id !== id));
   };
 
-  const cambiarEstadoPedido = async (pedido, nuevoEstado) => {
-    if (nuevoEstado === 'eliminado') {
-      const confirmar = window.confirm(
-        `¿Seguro que quieres eliminar "${pedido.producto}"?\nDesaparecerá de tu columna, pero en la tienda seguirá viéndose como eliminado.`
-      );
-      if (!confirmar) return;
-    }
+  const pedirConfirmacionBorrado = (id, texto) => {
+    setModalConfirm({
+      titulo: '¿Borrar este mensaje?',
+      descripcion: `"${texto}" se borrará definitivamente.`,
+      textoBoton: 'Borrar',
+      onConfirm: async () => {
+        setModalConfirm(null);
+        await ejecutarBorradoReal(id);
+      },
+    });
+  };
 
+  const aplicarEstadoPedido = async (pedido, nuevoEstado) => {
     const esCerrado = nuevoEstado !== 'pendiente';
     const preparadoEn = esCerrado ? Date.now() : null;
 
     setPedidos((prev) =>
-      prev.map((p) =>
-        p.id === pedido.id
-          ? { ...p, estado: nuevoEstado, preparado: esCerrado, preparado_en: preparadoEn }
-          : p
-      )
+      prev
+        .map((p) =>
+          p.id === pedido.id
+            ? { ...p, estado: nuevoEstado, preparado: esCerrado, preparado_en: preparadoEn }
+            : p
+        )
+        .sort(ordenarPorCreacion)
     );
 
     const { error } = await supabase
@@ -335,6 +415,22 @@ export default function App() {
     if (error) {
       alert('No se pudo actualizar el estado: ' + error.message);
     }
+  };
+
+  const cambiarEstadoPedido = (pedido, nuevoEstado) => {
+    if (nuevoEstado === 'eliminado') {
+      setModalConfirm({
+        titulo: '¿Eliminar este pedido?',
+        descripcion: `"${pedido.producto}" desaparecerá de tu columna, pero en la tienda seguirá viéndose como eliminado por ${NOMBRES_TIENDAS.super1}.`,
+        textoBoton: 'Sí, eliminar',
+        onConfirm: async () => {
+          setModalConfirm(null);
+          await aplicarEstadoPedido(pedido, 'eliminado');
+        },
+      });
+      return;
+    }
+    aplicarEstadoPedido(pedido, nuevoEstado);
   };
 
   const pedidosVigentes = pedidos.filter((p) => {
@@ -435,14 +531,42 @@ export default function App() {
           <LogoSuma className="w-9 h-9" />
           <div>
             <h1 className="font-bold text-gray-900 text-base leading-tight">{nombreTiendaActual}</h1>
-            <span className="text-xs text-emerald-600 font-medium flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block"></span>
-              Conectado en tiempo real
+            <span
+              className={`text-xs font-medium flex items-center gap-1 ${
+                estadoConexion === 'conectado'
+                  ? 'text-emerald-600'
+                  : estadoConexion === 'desconectado'
+                  ? 'text-[#E31E24]'
+                  : 'text-amber-600'
+              }`}
+            >
+              <span
+                className={`w-2 h-2 rounded-full inline-block ${
+                  estadoConexion === 'conectado'
+                    ? 'bg-emerald-500'
+                    : estadoConexion === 'desconectado'
+                    ? 'bg-[#E31E24]'
+                    : 'bg-amber-500'
+                }`}
+              ></span>
+              {estadoConexion === 'conectado'
+                ? 'Conectado en tiempo real'
+                : estadoConexion === 'desconectado'
+                ? 'Sin conexión en tiempo real'
+                : 'Conectando...'}
             </span>
           </div>
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            onClick={() => cargarPedidos(true)}
+            className="p-2 rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-50 cursor-pointer"
+            title="Recargar pedidos"
+          >
+            <RefreshCw className={`w-4 h-4 ${recargando ? 'animate-spin text-[#E31E24]' : ''}`} />
+          </button>
+
           <button
             onClick={toggleSonido}
             className="p-2 rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-50 cursor-pointer flex items-center gap-1.5 text-xs font-semibold"
@@ -460,11 +584,13 @@ export default function App() {
               </>
             )}
           </button>
+
           <button
             onClick={cambiarTienda}
             className="flex items-center gap-1.5 text-xs font-semibold text-gray-700 bg-gray-100 hover:bg-gray-200 px-3 py-2 rounded-lg transition cursor-pointer"
           >
-            <LogOut className="w-3.5 h-3.5" /> Cambiar tienda
+            <LogOut className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Cambiar tienda</span>
           </button>
         </div>
       </header>
@@ -476,7 +602,7 @@ export default function App() {
             const listaTienda = pedidosVigentes.filter((p) => p.tienda === tiendaKey);
             const pendientes = listaTienda
               .filter((p) => p.autor !== 'central' && getEstadoPedido(p) === 'pendiente')
-              .sort((a, b) => a.creado_en - b.creado_en);
+              .sort(ordenarPorCreacion);
             const gestionados = listaTienda
               .filter((p) => {
                 const estado = getEstadoPedido(p);
@@ -485,7 +611,7 @@ export default function App() {
               .sort((a, b) => (b.preparado_en || 0) - (a.preparado_en || 0));
             const mensajesEnviados = listaTienda
               .filter((p) => p.autor === 'central')
-              .sort((a, b) => b.creado_en - a.creado_en);
+              .sort((a, b) => (b.creado_en || 0) - (a.creado_en || 0));
 
             return (
               <section
@@ -561,9 +687,7 @@ export default function App() {
                         return (
                           <div
                             key={item.id}
-                            onClick={() => cambiarEstadoPedido(item, 'pendiente')}
-                            title="Pulsa para volver a pendiente"
-                            className={`flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border cursor-pointer transition select-none ${
+                            className={`flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border transition ${
                               esPreparado
                                 ? 'bg-emerald-50/70 border-emerald-200'
                                 : 'bg-amber-50/70 border-amber-200'
@@ -594,6 +718,14 @@ export default function App() {
                               >
                                 {esPreparado ? 'Preparado' : 'No hay'}
                               </span>
+                              <button
+                                type="button"
+                                onClick={() => cambiarEstadoPedido(item, 'pendiente')}
+                                className="p-1 rounded bg-white border border-gray-200 text-gray-600 hover:text-[#E31E24] hover:border-[#E31E24] cursor-pointer"
+                                title="Deshacer y volver a pendiente"
+                              >
+                                <Undo2 className="w-3.5 h-3.5" />
+                              </button>
                             </div>
                           </div>
                         );
@@ -616,7 +748,7 @@ export default function App() {
                             <span className="text-[10px] text-blue-500">{formatearHora(msg.creado_en)}</span>
                             <button
                               type="button"
-                              onClick={() => borrarPedidoTienda(msg.id)}
+                              onClick={() => pedirConfirmacionBorrado(msg.id, msg.producto)}
                               className="text-blue-400 hover:text-[#E31E24] cursor-pointer"
                               title="Borrar mensaje"
                             >
@@ -659,8 +791,12 @@ export default function App() {
 
       {/* VISTA TIENDAS (CAVA / SAN BENITO) */}
       {(tiendaActiva === 'super2' || tiendaActiva === 'super3') && (
-        <main className="flex-1 flex flex-col max-w-2xl w-full mx-auto bg-white border-x border-gray-200">
-          <div className="flex-1 p-4 space-y-2.5 overflow-y-auto bg-[#F5F6F7]">
+        <main className="flex-1 flex flex-col max-w-2xl w-full mx-auto bg-white border-x border-gray-200 relative">
+          <div
+            ref={chatScrollRef}
+            onScroll={handleScrollChat}
+            className="flex-1 p-4 space-y-2.5 overflow-y-auto bg-[#F5F6F7]"
+          >
             {pedidosVigentes.filter((p) => p.tienda === tiendaActiva).length === 0 && (
               <div className="text-center text-gray-400 text-sm my-auto py-12">
                 Escribe abajo lo que necesites pedir a {NOMBRES_TIENDAS.super1} y pulsa <strong>Intro</strong>.
@@ -669,7 +805,7 @@ export default function App() {
 
             {pedidosVigentes
               .filter((p) => p.tienda === tiendaActiva)
-              .sort((a, b) => a.creado_en - b.creado_en)
+              .sort(ordenarPorCreacion)
               .map((item) => {
                 const esCentral = item.autor === 'central';
                 const estado = getEstadoPedido(item);
@@ -693,13 +829,13 @@ export default function App() {
                 return (
                   <div key={item.id} className="flex justify-end">
                     <div
-                      className={`max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2 shadow-sm border ${
+                      className={`max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2 shadow-sm border transition-colors duration-300 ${
                         estado === 'preparado'
-                          ? 'bg-emerald-50 border-emerald-200 text-gray-800'
+                          ? 'bg-emerald-50 border-emerald-300 text-gray-800'
                           : estado === 'no_hay'
-                          ? 'bg-amber-50 border-amber-200 text-gray-800'
+                          ? 'bg-amber-50 border-amber-300 text-gray-800'
                           : estado === 'eliminado'
-                          ? 'bg-red-50 border-red-200 text-gray-600'
+                          ? 'bg-red-50 border-red-300 text-gray-600'
                           : 'bg-white border-gray-200 text-gray-900'
                       }`}
                     >
@@ -713,7 +849,7 @@ export default function App() {
                         </p>
                         <button
                           type="button"
-                          onClick={() => borrarPedidoTienda(item.id)}
+                          onClick={() => pedirConfirmacionBorrado(item.id, item.producto)}
                           title="Borrar pedido"
                           className="text-gray-400 hover:text-[#E31E24] p-0.5 rounded transition cursor-pointer shrink-0"
                         >
@@ -723,18 +859,18 @@ export default function App() {
                       <div className="flex items-center justify-end gap-2 mt-1 text-[11px]">
                         <span className="text-gray-400">{formatearHora(item.creado_en)}</span>
                         {estado === 'preparado' && (
-                          <span className="text-emerald-700 font-semibold flex items-center gap-0.5">
-                            <Check className="w-3.5 h-3.5" /> Preparado
+                          <span className="text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded font-semibold flex items-center gap-0.5">
+                            <Check className="w-3 h-3" /> Preparado
                           </span>
                         )}
                         {estado === 'no_hay' && (
-                          <span className="text-amber-700 font-semibold flex items-center gap-0.5">
-                            <XCircle className="w-3.5 h-3.5" /> No hay
+                          <span className="text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded font-semibold flex items-center gap-0.5">
+                            <XCircle className="w-3 h-3" /> No hay
                           </span>
                         )}
                         {estado === 'eliminado' && (
-                          <span className="text-[#E31E24] font-semibold flex items-center gap-0.5">
-                            <Ban className="w-3.5 h-3.5" /> Eliminado por {NOMBRES_TIENDAS.super1}
+                          <span className="text-[#E31E24] bg-red-100 px-1.5 py-0.5 rounded font-semibold flex items-center gap-0.5">
+                            <Ban className="w-3 h-3" /> Eliminado por {NOMBRES_TIENDAS.super1}
                           </span>
                         )}
                         {estado === 'pendiente' && (
@@ -747,6 +883,17 @@ export default function App() {
               })}
             <div ref={finChatRef} />
           </div>
+
+          {mostrarBotonBajar && (
+            <button
+              type="button"
+              onClick={bajarAlFinal}
+              className="absolute bottom-20 right-4 bg-white border border-gray-300 shadow-md rounded-full p-2 text-gray-700 hover:text-[#E31E24] cursor-pointer"
+              title="Bajar al último mensaje"
+            >
+              <ChevronDown className="w-5 h-5" />
+            </button>
+          )}
 
           <form
             onSubmit={enviarPedido}
@@ -769,6 +916,32 @@ export default function App() {
             </button>
           </form>
         </main>
+      )}
+
+      {/* MODAL DE CONFIRMACIÓN PERSONALIZADO */}
+      {modalConfirm && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-gray-200 max-w-sm w-full p-5">
+            <h3 className="text-base font-bold text-gray-900">{modalConfirm.titulo}</h3>
+            <p className="text-sm text-gray-600 mt-2">{modalConfirm.descripcion}</p>
+            <div className="flex items-center justify-end gap-2 mt-5">
+              <button
+                type="button"
+                onClick={() => setModalConfirm(null)}
+                className="px-4 py-2 rounded-lg text-sm font-semibold text-gray-700 bg-gray-100 hover:bg-gray-200 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={modalConfirm.onConfirm}
+                className="px-4 py-2 rounded-lg text-sm font-semibold text-white bg-[#E31E24] hover:bg-red-700 cursor-pointer"
+              >
+                {modalConfirm.textoBoton}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

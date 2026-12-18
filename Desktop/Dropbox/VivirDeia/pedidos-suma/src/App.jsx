@@ -432,8 +432,9 @@ export default function App() {
 
   const insertarChip = (chip) => {
     setMensaje((prev) => {
-      const limpio = prev.trim();
-      return limpio ? `${limpio} ${chip}` : `${chip} `;
+      if (!prev) return `${chip} `;
+      const tieneEspacioFinal = /\s$/.test(prev);
+      return `${prev}${tieneEspacioFinal ? '' : ' '}${chip} `;
     });
     inputTiendaRef.current?.focus();
   };

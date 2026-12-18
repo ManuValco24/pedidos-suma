@@ -35,7 +35,7 @@ const PASSWORDS = {
 };
 
 const SECCION_ACTIVA = 'Carnicería / Precocinados';
-const CHIPS_RAPIDOS = ['1 kg', '2 uds', 'bandeja', 'caja'];
+const CHIPS_RAPIDOS = ['kg', 'uds', 'bandeja', 'pz', '1', '2', '3', '4', '5'];
 
 const STORAGE_TIENDA_KEY = 'suma_tienda_guardada';
 const VEINTICUATRO_HORAS_MS = 24 * 60 * 60 * 1000;
@@ -194,7 +194,6 @@ export default function App() {
         reproducirBeep(784, 0.2);
         return;
       }
-      // Tono distinto para distinguir CAVA y SAN BENITO en central
       const freq = tiendaOrigen === 'super3' ? 1046 : 880;
       reproducirBeep(freq, 0.25);
     },
@@ -1048,7 +1047,7 @@ export default function App() {
           )}
 
           <div className="bg-white border-t border-gray-200">
-            <div className="px-3 pt-2 flex items-center gap-1.5 overflow-x-auto">
+            <div className="px-3 pt-2 flex items-center gap-1.5 overflow-x-auto pb-0.5">
               {CHIPS_RAPIDOS.map((chip) => (
                 <button
                   key={chip}
@@ -1056,7 +1055,7 @@ export default function App() {
                   onClick={() => insertarChip(chip)}
                   className="text-[11px] font-semibold bg-gray-100 hover:bg-red-50 hover:text-[#E31E24] text-gray-700 px-2.5 py-1 rounded-full border border-gray-200 transition cursor-pointer shrink-0"
                 >
-                  + {chip}
+                  {chip}
                 </button>
               ))}
             </div>

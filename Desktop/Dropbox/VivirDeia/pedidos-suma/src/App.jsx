@@ -802,3 +802,381 @@ export default function App() {
                 const estado = getEstadoPedido(p);
                 return p.autor !== 'central' && estado !== 'pendiente' && estado !== 'eliminado';
               })
+              .sort((a, b) => (b.preparado_en || 0) - (a.preparado_en || 0));
+            const mensajesEnviados = listaTienda
+              .filter((p) => p.autor === 'central')
+              .sort((a, b) => (b.creado_en || 0) - (a.creado_en || 0));
+
+            return (
+              <section
+                key={tiendaKey}
+                className="bg-[#161A20] rounded-xl border border-[#2C333D] shadow-sm flex flex-col overflow-hidden"
+              >
+                <div className="bg-[#E31E24] text-white px-3.5 py-2 flex items-center justify-between gap-2">
+                  <h2 className="font-bold text-sm sm:text-base">
+                    Pedidos {NOMBRES_TIENDAS[tiendaKey]}
+                  </h2>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => copiarResumenTienda(tiendaKey, pendientes, gestionados)}
+                      className="bg-black/25 hover:bg-black/40 text-white text-[11px] font-semibold px-2 py-0.5 rounded-full flex items-center gap-1 cursor-pointer"
+                      title="Copiar resumen para WhatsApp"
+                    >
+                      <Copy className="w-3 h-3" />
+                      {copiadoTienda === tiendaKey ? 'Copiado' : 'Resumen'}
+                    </button>
+                    <span className="bg-[#14181E] text-white text-xs font-extrabold px-2 py-0.5 rounded-full">
+                      {pendientes.length} pendientes
+                    </span>
+                  </div>
+                </div>
+
+                <div className="p-2 space-y-1.5 flex-1 overflow-y-auto min-h-[260px]">
+                  {pendientes.length === 0 && gestionados.length === 0 && mensajesEnviados.length === 0 && (
+                    <p className="text-center text-gray-500 text-sm py-10">
+                      Sin pedidos activos de esta tienda
+                    </p>
+                  )}
+
+                  {pendientes.map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[#323A46] bg-[#222730]"
+                    >
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <span className="text-[11px] font-mono text-gray-400 shrink-0">
+                          {formatearHora(item.creado_en)}
+                        </span>
+                        <span
+                          className={`font-semibold text-gray-100 break-words ${
+                            modoObrador ? 'text-lg sm:text-xl' : 'text-sm sm:text-base'
+                          }`}
+                        >
+                          {item.producto}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => cambiarEstadoPedido(item, 'preparado')}
+                          className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-2.5 py-1 rounded-md cursor-pointer"
+                        >
+                          Listo
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => cambiarEstadoPedido(item, 'no_hay')}
+                          className="bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold px-2 py-1 rounded-md cursor-pointer"
+                        >
+                          No hay
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => cambiarEstadoPedido(item, 'eliminado')}
+                          className="bg-[#2D3440] hover:bg-red-900/70 hover:text-red-200 text-gray-300 p-1.5 rounded-md cursor-pointer"
+                          title="Eliminar pedido (avisando a la tienda)"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+
+                  {gestionados.length > 0 && (
+                    <div className="pt-2 mt-2 border-t border-dashed border-[#2C333D] space-y-1">
+                      <div className="text-[11px] font-semibold uppercase text-gray-400 px-1">
+                        Gestionados (desaparecen a las 24 horas)
+                      </div>
+                      {gestionados.map((item) => {
+                        const estado = getEstadoPedido(item);
+                        const esPreparado = estado === 'preparado';
+
+                        return (
+                          <div
+                            key={item.id}
+                            className={`flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border transition ${
+                              esPreparado
+                                ? 'bg-emerald-950/50 border-emerald-800/60'
+                                : 'bg-amber-950/50 border-amber-800/60'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              {esPreparado ? (
+                                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                              ) : (
+                                <XCircle className="w-4 h-4 text-amber-400 shrink-0" />
+                              )}
+                              <span
+                                className={`text-gray-400 line-through truncate ${
+                                  modoObrador ? 'text-base' : 'text-sm'
+                                }`}
+                              >
+                                {item.producto}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {item.preparado_en && (
+                                <span className="text-[11px] text-gray-400 font-medium flex items-center gap-0.5">
+                                  <Clock className="w-3 h-3" /> {tiempoRestante(item.preparado_en)}
+                                </span>
+                              )}
+                              <span
+                                className={`text-[11px] font-bold px-2 py-0.5 rounded ${
+                                  esPreparado
+                                    ? 'text-emerald-300 bg-emerald-900/70'
+                                    : 'text-amber-300 bg-amber-900/70'
+                                }`}
+                              >
+                                {esPreparado ? 'Preparado' : 'No hay'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => cambiarEstadoPedido(item, 'pendiente')}
+                                className="p-1 rounded bg-[#222730] border border-[#323A46] text-gray-300 hover:text-white hover:border-[#E31E24] cursor-pointer"
+                                title="Deshacer y volver a pendiente"
+                              >
+                                <Undo2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {mensajesEnviados.length > 0 && (
+                    <div className="pt-2 mt-2 border-t border-dashed border-[#2C333D] space-y-1">
+                      <div className="text-[11px] font-semibold uppercase text-sky-400 px-1">
+                        Tus mensajes enviados a {NOMBRES_TIENDAS[tiendaKey]}
+                      </div>
+                      {mensajesEnviados.map((msg) => (
+                        <div
+                          key={msg.id}
+                          className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-sky-950/55 border border-sky-800/60 text-xs text-sky-100"
+                        >
+                          <span className="break-words">{msg.producto}</span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-[10px] text-sky-300">{formatearHora(msg.creado_en)}</span>
+                            <button
+                              type="button"
+                              onClick={() => pedirConfirmacionBorrado(msg.id, msg.producto)}
+                              className="text-sky-400 hover:text-[#FF7A7E] cursor-pointer"
+                              title="Borrar mensaje"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* PEQUEÑO CHAT DE CENTRAL HACIA ESTA TIENDA */}
+                <form
+                  onSubmit={(e) => enviarMensajeCentral(e, tiendaKey)}
+                  className="p-2 bg-[#1D222A] border-t border-[#2C333D] flex items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    value={mensajesCentral[tiendaKey]}
+                    onChange={(e) =>
+                      setMensajesCentral((prev) => ({ ...prev, [tiendaKey]: e.target.value }))
+                    }
+                    placeholder={`Escribir mensaje a ${NOMBRES_TIENDAS[tiendaKey]}...`}
+                    className="flex-1 bg-[#2A303B] text-white placeholder-gray-400 border border-[#3A4250] rounded-full px-3 py-1.5 text-xs sm:text-sm focus:outline-none focus:border-[#E31E24]"
+                  />
+                  <button
+                    type="submit"
+                    className="bg-sky-600 hover:bg-sky-500 text-white p-2 rounded-full transition cursor-pointer shrink-0"
+                    title={`Enviar mensaje a ${NOMBRES_TIENDAS[tiendaKey]}`}
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                  </button>
+                </form>
+              </section>
+            );
+          })}
+        </main>
+      )}
+
+      {/* VISTA TIENDAS (CAVA / SAN BENITO) */}
+      {(tiendaActiva === 'super2' || tiendaActiva === 'super3') && (
+        <main className="flex-1 flex flex-col max-w-2xl w-full mx-auto bg-[#14181E] border-x border-[#2C333D] relative">
+          <div
+            ref={chatScrollRef}
+            onScroll={handleScrollChat}
+            className="flex-1 p-4 space-y-2.5 overflow-y-auto bg-[#0B0D10]"
+          >
+            {pedidosVigentes.filter((p) => p.tienda === tiendaActiva).length === 0 && (
+              <div className="text-center text-gray-500 text-sm my-auto py-12">
+                Escribe abajo lo que necesites pedir a {NOMBRES_TIENDAS.super1} y pulsa <strong>Intro</strong>.
+              </div>
+            )}
+
+            {pedidosVigentes
+              .filter((p) => p.tienda === tiendaActiva)
+              .sort(ordenarPorCreacion)
+              .map((item) => {
+                const esCentral = item.autor === 'central';
+                const estado = getEstadoPedido(item);
+                const reciente = Boolean(actualizadosRecientes[item.id]);
+
+                if (esCentral) {
+                  return (
+                    <div key={item.id} className="flex justify-start">
+                      <div className="max-w-[85%] rounded-2xl rounded-bl-sm px-3.5 py-2 shadow-sm border bg-sky-950/70 border-sky-800/70 text-sky-100">
+                        <div className="text-[10px] font-bold text-sky-300 uppercase mb-0.5">
+                          {NOMBRES_TIENDAS.super1} (Central)
+                        </div>
+                        <p className={`font-medium break-words ${modoObrador ? 'text-lg' : 'text-sm sm:text-base'}`}>
+                          {item.producto}
+                        </p>
+                        <div className="flex justify-end mt-1 text-[11px] text-sky-300/80">
+                          {formatearHora(item.creado_en)}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div key={item.id} className="flex justify-end">
+                    <div
+                      className={`max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2 shadow-sm border transition-all duration-300 ${
+                        reciente ? 'ring-2 ring-[#E31E24]/60' : ''
+                      } ${
+                        estado === 'preparado'
+                          ? 'bg-emerald-950/60 border-emerald-800/70 text-emerald-50'
+                          : estado === 'no_hay'
+                          ? 'bg-amber-950/60 border-amber-800/70 text-amber-50'
+                          : estado === 'eliminado'
+                          ? 'bg-red-950/60 border-red-800/70 text-gray-300'
+                          : 'bg-[#222730] border-[#323A46] text-gray-100'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <p
+                          className={`font-medium break-words ${
+                            modoObrador ? 'text-lg' : 'text-sm sm:text-base'
+                          } ${estado === 'eliminado' ? 'line-through text-gray-400' : ''}`}
+                        >
+                          {item.producto}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => pedirConfirmacionBorrado(item.id, item.producto)}
+                          title="Borrar pedido"
+                          className="text-gray-400 hover:text-[#FF7A7E] p-0.5 rounded transition cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <div className="flex items-center justify-end gap-2 mt-1 text-[11px] flex-wrap">
+                        {reciente && estado !== 'pendiente' && (
+                          <span className="text-[#FF7A7E] font-semibold">Actualizado ahora</span>
+                        )}
+                        <span className="text-gray-400">{formatearHora(item.creado_en)}</span>
+                        {estado === 'preparado' && (
+                          <span className="text-emerald-300 bg-emerald-900/70 px-1.5 py-0.5 rounded font-semibold flex items-center gap-0.5">
+                            <Check className="w-3 h-3" /> Preparado
+                          </span>
+                        )}
+                        {estado === 'no_hay' && (
+                          <span className="text-amber-300 bg-amber-900/70 px-1.5 py-0.5 rounded font-semibold flex items-center gap-0.5">
+                            <XCircle className="w-3 h-3" /> No hay
+                          </span>
+                        )}
+                        {estado === 'eliminado' && (
+                          <span className="text-red-300 bg-red-900/70 px-1.5 py-0.5 rounded font-semibold flex items-center gap-0.5">
+                            <Ban className="w-3 h-3" /> Eliminado por {NOMBRES_TIENDAS.super1}
+                          </span>
+                        )}
+                        {estado === 'pendiente' && (
+                          <span className="text-amber-400 font-medium">Pendiente en central</span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            <div ref={finChatRef} />
+          </div>
+
+          {mostrarBotonBajar && (
+            <button
+              type="button"
+              onClick={bajarAlFinal}
+              className="absolute bottom-24 right-4 bg-[#222730] border border-[#3A4250] shadow-md rounded-full p-2 text-gray-200 hover:text-[#FF7A7E] cursor-pointer"
+              title="Bajar al último mensaje"
+            >
+              <ChevronDown className="w-5 h-5" />
+            </button>
+          )}
+
+          <div className="bg-[#14181E] border-t border-[#2C333D]">
+            <div className="px-3 pt-2 flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {CHIPS_RAPIDOS.map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  onClick={() => insertarChip(chip)}
+                  className="text-[11px] font-semibold bg-[#222730] hover:bg-[#E31E24]/25 hover:text-white text-gray-200 px-2.5 py-1 rounded-full border border-[#323A46] transition cursor-pointer shrink-0"
+                >
+                  {chip}
+                </button>
+              ))}
+            </div>
+
+            <form onSubmit={enviarPedido} className="p-3 pt-2 flex items-center gap-2">
+              <input
+                ref={inputTiendaRef}
+                type="text"
+                value={mensaje}
+                onChange={(e) => setMensaje(e.target.value)}
+                placeholder="Escribe producto y cantidad y pulsa Intro..."
+                className="flex-1 bg-[#222730] text-white placeholder-gray-400 border border-[#323A46] rounded-full px-4 py-2.5 text-sm sm:text-base focus:outline-none focus:border-[#E31E24]"
+                autoFocus
+              />
+              <button
+                type="submit"
+                className="bg-[#E31E24] hover:bg-red-700 text-white p-3 rounded-full transition cursor-pointer shrink-0"
+                title="Enviar pedido"
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            </form>
+          </div>
+        </main>
+      )}
+
+      {/* MODAL DE CONFIRMACIÓN PERSONALIZADO */}
+      {modalConfirm && (
+        <div className="fixed inset-0 bg-black/70 z-50 flex items-center justify-center p-4">
+          <div className="bg-[#1A1E24] rounded-2xl shadow-xl border border-[#2C333D] max-w-sm w-full p-5 text-gray-100">
+            <h3 className="text-base font-bold text-white">{modalConfirm.titulo}</h3>
+            <p className="text-sm text-gray-300 mt-2">{modalConfirm.descripcion}</p>
+            <div className="flex items-center justify-end gap-2 mt-5">
+              <button
+                type="button"
+                onClick={() => setModalConfirm(null)}
+                className="px-4 py-2 rounded-lg text-sm font-semibold text-gray-200 bg-[#262C36] hover:bg-[#323A46] cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={modalConfirm.onConfirm}
+                className="px-4 py-2 rounded-lg text-sm font-semibold text-white bg-[#E31E24] hover:bg-red-700 cursor-pointer"
+              >
+                {modalConfirm.textoBoton}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

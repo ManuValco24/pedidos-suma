@@ -10,7 +10,9 @@ import {
   CheckCircle2,
   AlertCircle,
   Volume2,
-  VolumeX
+  VolumeX,
+  XCircle,
+  Ban
 } from 'lucide-react';
 
 // 👇 CAMBIA AQUÍ LOS NOMBRES DE LOS SUPERMERCADOS (se actualizan en toda la web)
@@ -28,7 +30,7 @@ const PASSWORDS = {
 };
 
 const STORAGE_TIENDA_KEY = 'suma_tienda_guardada';
-const UNA_HORA_MS = 24 * 60 * 60 * 1000;
+const VEINTICUATRO_HORAS_MS = 24 * 60 * 60 * 1000;
 
 function LogoSuma({ className = 'w-11 h-11' }) {
   return (
@@ -66,6 +68,12 @@ function LogoSuma({ className = 'w-11 h-11' }) {
   );
 }
 
+// Compatibilidad con registros antiguos que no tenían columna "estado"
+const getEstadoPedido = (p) => {
+  if (p.estado) return p.estado;
+  return p.preparado ? 'preparado' : 'pendiente';
+};
+
 export default function App() {
   const [tiendaActiva, setTiendaActiva] = useState(() => {
     try {
@@ -81,12 +89,19 @@ export default function App() {
 
   const [pedidos, setPedidos] = useState([]);
   const [mensaje, setMensaje] = useState('');
+  const [mensajesCentral, setMensajesCentral] = useState({ super2: '', super3: '' });
   const [ahora, setAhora] = useState(Date.now());
   const [sonidoActivo, setSonidoActivo] = useState(true);
+
+  const sonidoRef = useRef(sonidoActivo);
   const finChatRef = useRef(null);
 
+  useEffect(() => {
+    sonidoRef.current = sonidoActivo;
+  }, [sonidoActivo]);
+
   const tocarAviso = () => {
-    if (!sonidoActivo) return;
+    if (!sonidoRef.current) return;
     try {
       const ctx = new (window.AudioContext || window.webkitAudioContext)();
       const osc = ctx.createOscillator();
@@ -138,7 +153,7 @@ export default function App() {
     return () => {
       supabase.removeChannel(canal);
     };
-  }, [sonidoActivo]);
+  }, []);
 
   useEffect(() => {
     const intervalo = setInterval(() => setAhora(Date.now()), 15000);
@@ -185,6 +200,8 @@ export default function App() {
           tienda: tiendaActiva,
           producto: texto,
           preparado: false,
+          estado: 'pendiente',
+          autor: 'tienda',
           creado_en: Date.now(),
           preparado_en: null,
         },
@@ -204,7 +221,42 @@ export default function App() {
     }
   };
 
-  const borrarPedido = async (id) => {
+  const enviarMensajeCentral = async (e, tiendaDestino) => {
+    e.preventDefault();
+    const texto = (mensajesCentral[tiendaDestino] || '').trim();
+    if (!texto) return;
+
+    setMensajesCentral((prev) => ({ ...prev, [tiendaDestino]: '' }));
+    const { data, error } = await supabase
+      .from('pedidos')
+      .insert([
+        {
+          tienda: tiendaDestino,
+          producto: texto,
+          preparado: true,
+          estado: 'mensaje',
+          autor: 'central',
+          creado_en: Date.now(),
+          preparado_en: Date.now(),
+        },
+      ])
+      .select()
+      .single();
+
+    if (error) {
+      alert('Error al enviar mensaje: ' + error.message);
+      return;
+    }
+
+    if (data) {
+      setPedidos((prev) =>
+        prev.some((p) => p.id === data.id) ? prev : [...prev, data]
+      );
+    }
+  };
+
+  const borrarPedidoTienda = async (id) => {
+    if (!window.confirm('¿Seguro que quieres borrar este mensaje?')) return;
     const { error } = await supabase.from('pedidos').delete().eq('id', id);
     if (error) {
       alert('No se pudo borrar el pedido: ' + error.message);
@@ -213,33 +265,53 @@ export default function App() {
     setPedidos((prev) => prev.filter((p) => p.id !== id));
   };
 
-  const togglePreparado = async (pedido) => {
-    const nuevoEstado = !pedido.preparado;
-    const preparadoEn = nuevoEstado ? Date.now() : null;
+  const cambiarEstadoPedido = async (pedido, nuevoEstado) => {
+    if (nuevoEstado === 'eliminado') {
+      const confirmar = window.confirm(
+        `¿Seguro que quieres eliminar "${pedido.producto}"?\nDesaparecerá de tu columna, pero en la tienda seguirá viéndose como eliminado.`
+      );
+      if (!confirmar) return;
+    }
+
+    const esCerrado = nuevoEstado !== 'pendiente';
+    const preparadoEn = esCerrado ? Date.now() : null;
 
     setPedidos((prev) =>
       prev.map((p) =>
-        p.id === pedido.id ? { ...p, preparado: nuevoEstado, preparado_en: preparadoEn } : p
+        p.id === pedido.id
+          ? { ...p, estado: nuevoEstado, preparado: esCerrado, preparado_en: preparadoEn }
+          : p
       )
     );
 
-    await supabase
+    const { error } = await supabase
       .from('pedidos')
-      .update({ preparado: nuevoEstado, preparado_en: preparadoEn })
+      .update({
+        estado: nuevoEstado,
+        preparado: esCerrado,
+        preparado_en: preparadoEn,
+      })
       .eq('id', pedido.id);
+
+    if (error) {
+      alert('No se pudo actualizar el estado: ' + error.message);
+    }
   };
 
   const pedidosVigentes = pedidos.filter((p) => {
-    if (!p.preparado || !p.preparado_en) return true;
-    return ahora - p.preparado_en < UNA_HORA_MS;
+    const estado = getEstadoPedido(p);
+    if (estado === 'pendiente' || !p.preparado_en) return true;
+    return ahora - p.preparado_en < VEINTICUATRO_HORAS_MS;
   });
 
   const formatearHora = (ts) =>
     new Date(ts).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
 
-  const minutosRestantes = (preparadoEn) => {
-    const restante = UNA_HORA_MS - (ahora - preparadoEn);
-    return Math.max(1, Math.ceil(restante / 60000));
+  const tiempoRestante = (preparadoEn) => {
+    const restante = Math.max(0, VEINTICUATRO_HORAS_MS - (ahora - preparadoEn));
+    const horas = Math.floor(restante / 3600000);
+    const minutos = Math.max(1, Math.ceil((restante % 3600000) / 60000));
+    return horas > 0 ? `${horas}h` : `${minutos}m`;
   };
 
   if (!tiendaActiva) {
@@ -335,7 +407,7 @@ export default function App() {
           {tiendaActiva === 'super1' && (
             <button
               onClick={() => setSonidoActivo(!sonidoActivo)}
-              className="p-2 rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-50"
+              className="p-2 rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-50 cursor-pointer"
               title="Activar o silenciar aviso sonoro"
             >
               {sonidoActivo ? <Volume2 className="w-4 h-4 text-[#E31E24]" /> : <VolumeX className="w-4 h-4" />}
@@ -350,16 +422,23 @@ export default function App() {
         </div>
       </header>
 
+      {/* VISTA CENTRAL (GARCILASO) */}
       {tiendaActiva === 'super1' && (
         <main className="flex-1 p-3 grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-7xl w-full mx-auto">
           {['super2', 'super3'].map((tiendaKey) => {
             const listaTienda = pedidosVigentes.filter((p) => p.tienda === tiendaKey);
             const pendientes = listaTienda
-              .filter((p) => !p.preparado)
+              .filter((p) => p.autor !== 'central' && getEstadoPedido(p) === 'pendiente')
               .sort((a, b) => a.creado_en - b.creado_en);
-            const preparados = listaTienda
-              .filter((p) => p.preparado)
+            const gestionados = listaTienda
+              .filter((p) => {
+                const estado = getEstadoPedido(p);
+                return p.autor !== 'central' && estado !== 'pendiente' && estado !== 'eliminado';
+              })
               .sort((a, b) => (b.preparado_en || 0) - (a.preparado_en || 0));
+            const mensajesEnviados = listaTienda
+              .filter((p) => p.autor === 'central')
+              .sort((a, b) => b.creado_en - a.creado_en);
 
             return (
               <section
@@ -375,8 +454,8 @@ export default function App() {
                   </span>
                 </div>
 
-                <div className="p-2 space-y-1.5 flex-1 overflow-y-auto">
-                  {listaTienda.length === 0 && (
+                <div className="p-2 space-y-1.5 flex-1 overflow-y-auto min-h-[260px]">
+                  {pendientes.length === 0 && gestionados.length === 0 && mensajesEnviados.length === 0 && (
                     <p className="text-center text-gray-400 text-sm py-10">
                       Sin pedidos activos de esta tienda
                     </p>
@@ -385,62 +464,153 @@ export default function App() {
                   {pendientes.map((item) => (
                     <div
                       key={item.id}
-                      onClick={() => togglePreparado(item)}
-                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-gray-200 bg-white hover:border-[#E31E24] cursor-pointer transition select-none"
+                      className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-gray-200 bg-white"
                     >
-                      <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
                         <span className="text-[11px] font-mono text-gray-400 shrink-0">
                           {formatearHora(item.creado_en)}
                         </span>
-                        <span className="font-semibold text-gray-900 text-sm sm:text-base truncate">
+                        <span className="font-semibold text-gray-900 text-sm sm:text-base break-words">
                           {item.producto}
                         </span>
                       </div>
-                      <button
-                        type="button"
-                        className="shrink-0 bg-[#E31E24] text-white text-xs font-bold px-2.5 py-1 rounded-md"
-                      >
-                        Listo
-                      </button>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => cambiarEstadoPedido(item, 'preparado')}
+                          className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-2.5 py-1 rounded-md cursor-pointer"
+                        >
+                          Listo
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => cambiarEstadoPedido(item, 'no_hay')}
+                          className="bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold px-2 py-1 rounded-md cursor-pointer"
+                        >
+                          No hay
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => cambiarEstadoPedido(item, 'eliminado')}
+                          className="bg-gray-200 hover:bg-red-100 hover:text-[#E31E24] text-gray-700 p-1.5 rounded-md cursor-pointer"
+                          title="Eliminar pedido (avisando a la tienda)"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
                   ))}
 
-                  {preparados.length > 0 && (
+                  {gestionados.length > 0 && (
                     <div className="pt-2 mt-2 border-t border-dashed border-gray-200 space-y-1">
                       <div className="text-[11px] font-semibold uppercase text-gray-400 px-1">
-                        Ya preparados (desaparecen a las 24 horas)
+                        Gestionados (desaparecen a las 24 horas)
                       </div>
-                      {preparados.map((item) => (
-                        <div
-                          key={item.id}
-                          onClick={() => togglePreparado(item)}
-                          className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-emerald-50/70 border border-emerald-200 cursor-pointer transition select-none"
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                            <span className="text-sm text-gray-500 line-through truncate">
-                              {item.producto}
-                            </span>
+                      {gestionados.map((item) => {
+                        const estado = getEstadoPedido(item);
+                        const esPreparado = estado === 'preparado';
+
+                        return (
+                          <div
+                            key={item.id}
+                            onClick={() => cambiarEstadoPedido(item, 'pendiente')}
+                            title="Pulsa para volver a pendiente"
+                            className={`flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border cursor-pointer transition select-none ${
+                              esPreparado
+                                ? 'bg-emerald-50/70 border-emerald-200'
+                                : 'bg-amber-50/70 border-amber-200'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              {esPreparado ? (
+                                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                              ) : (
+                                <XCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                              )}
+                              <span className="text-sm text-gray-600 line-through truncate">
+                                {item.producto}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {item.preparado_en && (
+                                <span className="text-[11px] text-gray-500 font-medium flex items-center gap-0.5">
+                                  <Clock className="w-3 h-3" /> {tiempoRestante(item.preparado_en)}
+                                </span>
+                              )}
+                              <span
+                                className={`text-[11px] font-bold px-2 py-0.5 rounded ${
+                                  esPreparado
+                                    ? 'text-emerald-700 bg-emerald-100'
+                                    : 'text-amber-800 bg-amber-100'
+                                }`}
+                              >
+                                {esPreparado ? 'Preparado' : 'No hay'}
+                              </span>
+                            </div>
                           </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {mensajesEnviados.length > 0 && (
+                    <div className="pt-2 mt-2 border-t border-dashed border-gray-200 space-y-1">
+                      <div className="text-[11px] font-semibold uppercase text-blue-500 px-1">
+                        Tus mensajes enviados a {NOMBRES_TIENDAS[tiendaKey]}
+                      </div>
+                      {mensajesEnviados.map((msg) => (
+                        <div
+                          key={msg.id}
+                          className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-blue-50 border border-blue-200 text-xs text-blue-900"
+                        >
+                          <span className="break-words">{msg.producto}</span>
                           <div className="flex items-center gap-1.5 shrink-0">
-                            <span className="text-[11px] text-emerald-700 font-medium flex items-center gap-0.5">
-                              <Clock className="w-3 h-3" /> {minutosRestantes(item.preparado_en)}m
-                            </span>
-                            <span className="text-[11px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded">
-                              Preparado
-                            </span>
+                            <span className="text-[10px] text-blue-500">{formatearHora(msg.creado_en)}</span>
+                            <button
+                              type="button"
+                              onClick={() => borrarPedidoTienda(msg.id)}
+                              className="text-blue-400 hover:text-[#E31E24] cursor-pointer"
+                              title="Borrar mensaje"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
                           </div>
                         </div>
                       ))}
                     </div>
                   )}
                 </div>
+
+                {/* PEQUEÑO CHAT DE CENTRAL HACIA ESTA TIENDA */}
+                <form
+                  onSubmit={(e) => enviarMensajeCentral(e, tiendaKey)}
+                  className="p-2 bg-gray-50 border-t border-gray-200 flex items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    value={mensajesCentral[tiendaKey]}
+                    onChange={(e) =>
+                      setMensajesCentral((prev) => ({ ...prev, [tiendaKey]: e.target.value }))
+                    }
+                    placeholder={`Escribir mensaje a ${NOMBRES_TIENDAS[tiendaKey]}...`}
+                    className="flex-1 bg-white border border-gray-300 rounded-full px-3 py-1.5 text-xs sm:text-sm focus:outline-none focus:border-[#E31E24]"
+                  />
+                  <button
+                    type="submit"
+                    className="bg-blue-600 hover:bg-blue-700 text-white p-2 rounded-full transition cursor-pointer shrink-0"
+                    title={`Enviar mensaje a ${NOMBRES_TIENDAS[tiendaKey]}`}
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                  </button>
+                </form>
               </section>
             );
           })}
         </main>
       )}
 
+      {/* VISTA TIENDAS (CAVA / SAN BENITO) */}
       {(tiendaActiva === 'super2' || tiendaActiva === 'super3') && (
         <main className="flex-1 flex flex-col max-w-2xl w-full mx-auto bg-white border-x border-gray-200">
           <div className="flex-1 p-4 space-y-2.5 overflow-y-auto bg-[#F5F6F7]">
@@ -453,39 +623,81 @@ export default function App() {
             {pedidosVigentes
               .filter((p) => p.tienda === tiendaActiva)
               .sort((a, b) => a.creado_en - b.creado_en)
-              .map((item) => (
-                <div key={item.id} className="flex justify-end">
-                  <div
-                    className={`max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2 shadow-sm border relative group ${
-                      item.preparado
-                        ? 'bg-emerald-50 border-emerald-200 text-gray-800'
-                        : 'bg-white border-gray-200 text-gray-900'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <p className="text-sm sm:text-base font-medium break-words">{item.producto}</p>
-                      <button
-                        type="button"
-                        onClick={() => borrarPedido(item.id)}
-                        title="Borrar pedido"
-                        className="text-gray-400 hover:text-[#E31E24] p-0.5 rounded transition cursor-pointer shrink-0"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+              .map((item) => {
+                const esCentral = item.autor === 'central';
+                const estado = getEstadoPedido(item);
+
+                if (esCentral) {
+                  return (
+                    <div key={item.id} className="flex justify-start">
+                      <div className="max-w-[85%] rounded-2xl rounded-bl-sm px-3.5 py-2 shadow-sm border bg-blue-50 border-blue-200 text-blue-950">
+                        <div className="text-[10px] font-bold text-blue-600 uppercase mb-0.5">
+                          {NOMBRES_TIENDAS.super1} (Central)
+                        </div>
+                        <p className="text-sm sm:text-base font-medium break-words">{item.producto}</p>
+                        <div className="flex justify-end mt-1 text-[11px] text-blue-500">
+                          {formatearHora(item.creado_en)}
+                        </div>
+                      </div>
                     </div>
-                    <div className="flex items-center justify-end gap-2 mt-1 text-[11px]">
-                      <span className="text-gray-400">{formatearHora(item.creado_en)}</span>
-                      {item.preparado ? (
-                        <span className="text-emerald-700 font-semibold flex items-center gap-0.5">
-                          <Check className="w-3.5 h-3.5" /> Preparado
-                        </span>
-                      ) : (
-                        <span className="text-amber-600 font-medium">Pendiente en central</span>
-                      )}
+                  );
+                }
+
+                return (
+                  <div key={item.id} className="flex justify-end">
+                    <div
+                      className={`max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2 shadow-sm border ${
+                        estado === 'preparado'
+                          ? 'bg-emerald-50 border-emerald-200 text-gray-800'
+                          : estado === 'no_hay'
+                          ? 'bg-amber-50 border-amber-200 text-gray-800'
+                          : estado === 'eliminado'
+                          ? 'bg-red-50 border-red-200 text-gray-600'
+                          : 'bg-white border-gray-200 text-gray-900'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <p
+                          className={`text-sm sm:text-base font-medium break-words ${
+                            estado === 'eliminado' ? 'line-through text-gray-500' : ''
+                          }`}
+                        >
+                          {item.producto}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => borrarPedidoTienda(item.id)}
+                          title="Borrar pedido"
+                          className="text-gray-400 hover:text-[#E31E24] p-0.5 rounded transition cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <div className="flex items-center justify-end gap-2 mt-1 text-[11px]">
+                        <span className="text-gray-400">{formatearHora(item.creado_en)}</span>
+                        {estado === 'preparado' && (
+                          <span className="text-emerald-700 font-semibold flex items-center gap-0.5">
+                            <Check className="w-3.5 h-3.5" /> Preparado
+                          </span>
+                        )}
+                        {estado === 'no_hay' && (
+                          <span className="text-amber-700 font-semibold flex items-center gap-0.5">
+                            <XCircle className="w-3.5 h-3.5" /> No hay
+                          </span>
+                        )}
+                        {estado === 'eliminado' && (
+                          <span className="text-[#E31E24] font-semibold flex items-center gap-0.5">
+                            <Ban className="w-3.5 h-3.5" /> Eliminado por {NOMBRES_TIENDAS.super1}
+                          </span>
+                        )}
+                        {estado === 'pendiente' && (
+                          <span className="text-amber-600 font-medium">Pendiente en central</span>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             <div ref={finChatRef} />
           </div>
 

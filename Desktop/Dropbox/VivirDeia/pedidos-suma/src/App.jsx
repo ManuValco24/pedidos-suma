@@ -91,14 +91,41 @@ export default function App() {
   const [mensaje, setMensaje] = useState('');
   const [mensajesCentral, setMensajesCentral] = useState({ super2: '', super3: '' });
   const [ahora, setAhora] = useState(Date.now());
-  const [sonidoActivo, setSonidoActivo] = useState(true);
+
+  // Sonido apagado por defecto en todas las tiendas y guardado individualmente
+  const [sonidoActivo, setSonidoActivo] = useState(false);
 
   const sonidoRef = useRef(sonidoActivo);
+  const tiendaRef = useRef(tiendaActiva);
   const finChatRef = useRef(null);
 
   useEffect(() => {
     sonidoRef.current = sonidoActivo;
   }, [sonidoActivo]);
+
+  useEffect(() => {
+    tiendaRef.current = tiendaActiva;
+    if (!tiendaActiva) {
+      setSonidoActivo(false);
+      return;
+    }
+    try {
+      const guardado = localStorage.getItem(`suma_sonido_${tiendaActiva}`);
+      setSonidoActivo(guardado === 'true');
+    } catch (_) {
+      setSonidoActivo(false);
+    }
+  }, [tiendaActiva]);
+
+  const toggleSonido = () => {
+    const nuevoValor = !sonidoActivo;
+    setSonidoActivo(nuevoValor);
+    if (tiendaActiva) {
+      try {
+        localStorage.setItem(`suma_sonido_${tiendaActiva}`, String(nuevoValor));
+      } catch (_) {}
+    }
+  };
 
   const tocarAviso = () => {
     if (!sonidoRef.current) return;
@@ -135,10 +162,22 @@ export default function App() {
         { event: '*', schema: 'public', table: 'pedidos' },
         (payload) => {
           if (payload.eventType === 'INSERT') {
+            const nuevo = payload.new;
             setPedidos((prev) =>
-              prev.some((p) => p.id === payload.new.id) ? prev : [...prev, payload.new]
+              prev.some((p) => p.id === nuevo.id) ? prev : [...prev, nuevo]
             );
-            tocarAviso();
+
+            // Solo avisa si el mensaje/pedido va dirigido a esta tienda
+            const actual = tiendaRef.current;
+            const esParaCentral = actual === 'super1' && nuevo.autor !== 'central';
+            const esParaTienda =
+              (actual === 'super2' || actual === 'super3') &&
+              nuevo.tienda === actual &&
+              nuevo.autor === 'central';
+
+            if (esParaCentral || esParaTienda) {
+              tocarAviso();
+            }
           } else if (payload.eventType === 'UPDATE') {
             setPedidos((prev) =>
               prev.map((p) => (p.id === payload.new.id ? payload.new : p))
@@ -404,15 +443,23 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-2">
-          {tiendaActiva === 'super1' && (
-            <button
-              onClick={() => setSonidoActivo(!sonidoActivo)}
-              className="p-2 rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-50 cursor-pointer"
-              title="Activar o silenciar aviso sonoro"
-            >
-              {sonidoActivo ? <Volume2 className="w-4 h-4 text-[#E31E24]" /> : <VolumeX className="w-4 h-4" />}
-            </button>
-          )}
+          <button
+            onClick={toggleSonido}
+            className="p-2 rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-50 cursor-pointer flex items-center gap-1.5 text-xs font-semibold"
+            title={sonidoActivo ? 'Silenciar aviso sonoro' : 'Activar aviso sonoro'}
+          >
+            {sonidoActivo ? (
+              <>
+                <Volume2 className="w-4 h-4 text-[#E31E24]" />
+                <span className="hidden sm:inline text-[#E31E24]">Sonido on</span>
+              </>
+            ) : (
+              <>
+                <VolumeX className="w-4 h-4 text-gray-400" />
+                <span className="hidden sm:inline text-gray-500">Sonido off</span>
+              </>
+            )}
+          </button>
           <button
             onClick={cambiarTienda}
             className="flex items-center gap-1.5 text-xs font-semibold text-gray-700 bg-gray-100 hover:bg-gray-200 px-3 py-2 rounded-lg transition cursor-pointer"

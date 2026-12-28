@@ -117,6 +117,7 @@ export default function App() {
 
   const sonidoRef = useRef(sonidoActivo);
   const tiendaRef = useRef(tiendaActiva);
+  const purgaEnCursoRef = useRef(false);
   const wakeLockRef = useRef(null);
   const audioCtxRef = useRef(null);
   const finChatRef = useRef(null);
@@ -287,19 +288,58 @@ export default function App() {
     }
   };
 
-  const cargarPedidos = useCallback(async (mostrarSpinner = false) => {
-    if (mostrarSpinner) setRecargando(true);
-    const { data, error } = await supabase
-      .from('pedidos')
-      .select('*')
-      .order('creado_en', { ascending: true });
-    if (!error && data) {
-      setPedidos(data.sort(ordenarPorCreacion));
-    }
-    if (mostrarSpinner) {
-      setTimeout(() => setRecargando(false), 300);
+  const purgarCaducadosEnSupabase = useCallback(async (forzar = false) => {
+    if (tiendaRef.current !== 'super1') return 0;
+    if (purgaEnCursoRef.current) return 0;
+
+    const limiteMs = forzar ? Date.now() : Date.now() - VEINTICUATRO_HORAS_MS;
+    purgaEnCursoRef.current = true;
+
+    try {
+      const { data, error } = await supabase.rpc('purgar_pedidos_caducados', {
+        limite_ms: limiteMs,
+      });
+
+      if (error) {
+        console.error('Error al purgar pedidos caducados:', error.message);
+        return 0;
+      }
+
+      const borrados = Number(data || 0);
+      if (borrados > 0) {
+        setPedidos((prev) =>
+          prev.filter((p) => {
+            const estado = getEstadoPedido(p);
+            if (estado === 'pendiente' || !p.preparado_en) return true;
+            return p.preparado_en >= limiteMs;
+          })
+        );
+      }
+      return borrados;
+    } finally {
+      purgaEnCursoRef.current = false;
     }
   }, []);
+
+  const cargarPedidos = useCallback(
+    async (mostrarSpinner = false) => {
+      if (mostrarSpinner) setRecargando(true);
+      if (tiendaRef.current === 'super1') {
+        await purgarCaducadosEnSupabase(false);
+      }
+      const { data, error } = await supabase
+        .from('pedidos')
+        .select('*')
+        .order('creado_en', { ascending: true });
+      if (!error && data) {
+        setPedidos(data.sort(ordenarPorCreacion));
+      }
+      if (mostrarSpinner) {
+        setTimeout(() => setRecargando(false), 300);
+      }
+    },
+    [purgarCaducadosEnSupabase]
+  );
 
   useEffect(() => {
     cargarPedidos(false);
@@ -360,10 +400,23 @@ export default function App() {
     };
   }, [cargarPedidos, tocarAvisoPorTienda, marcarActualizadoReciente]);
 
+  // Refrescar reloj y purgar en Supabase cada 15s (solo Central)
   useEffect(() => {
-    const intervalo = setInterval(() => setAhora(Date.now()), 15000);
+    const intervalo = setInterval(() => {
+      setAhora(Date.now());
+      if (tiendaRef.current === 'super1') {
+        purgarCaducadosEnSupabase(false);
+      }
+    }, 15000);
     return () => clearInterval(intervalo);
-  }, []);
+  }, [purgarCaducadosEnSupabase]);
+
+  // Purga inmediata al entrar como Central
+  useEffect(() => {
+    if (tiendaActiva === 'super1') {
+      purgarCaducadosEnSupabase(false);
+    }
+  }, [tiendaActiva, purgarCaducadosEnSupabase]);
 
   const pedidosVigentes = pedidos.filter((p) => {
     const estado = getEstadoPedido(p);
@@ -529,6 +582,21 @@ export default function App() {
       onConfirm: async () => {
         setModalConfirm(null);
         await ejecutarBorradoReal(id);
+      },
+    });
+  };
+
+  const pedirConfirmacionPurgaManual = () => {
+    setModalConfirm({
+      titulo: '¿Limpiar todos los gestionados ahora?',
+      descripcion:
+        'Se borrarán de Supabase todos los pedidos ya marcados como preparados, no hay, eliminados o mensajes de central (los pendientes no se tocan).',
+      textoBoton: 'Limpiar ahora',
+      onConfirm: async () => {
+        setModalConfirm(null);
+        const borrados = await purgarCaducadosEnSupabase(true);
+        await cargarPedidos(false);
+        alert(`Limpieza completada: ${borrados} registro(s) borrado(s).`);
       },
     });
   };
@@ -740,6 +808,18 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-2">
+          {tiendaActiva === 'super1' && (
+            <button
+              type="button"
+              onClick={pedirConfirmacionPurgaManual}
+              className="p-2 rounded-lg border border-gray-200 text-gray-600 hover:bg-red-50 hover:text-[#E31E24] hover:border-red-200 cursor-pointer flex items-center gap-1 text-xs font-semibold"
+              title="Purgar gestionados de Supabase ahora"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span className="hidden lg:inline">Purgar</span>
+            </button>
+          )}
+
           <button
             onClick={toggleModoObrador}
             className={`p-2 rounded-lg border cursor-pointer flex items-center gap-1 text-xs font-semibold ${
@@ -887,7 +967,7 @@ export default function App() {
                   {gestionados.length > 0 && (
                     <div className="pt-2 mt-2 border-t border-dashed border-gray-200 space-y-1">
                       <div className="text-[11px] font-semibold uppercase text-gray-400 px-1">
-                        Gestionados (desaparecen a las 24 horas)
+                        Gestionados (se borran a las 24 horas)
                       </div>
                       {gestionados.map((item) => {
                         const estado = getEstadoPedido(item);

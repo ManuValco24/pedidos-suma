@@ -15,9 +15,9 @@ import {
 
 // 👇 CAMBIA AQUÍ LOS NOMBRES DE LOS SUPERMERCADOS (se actualizan en toda la web)
 const NOMBRES_TIENDAS = {
-  super1: 'PEPE',
-  super2: 'JUAN',
-  super3: 'MANOLO',
+  super1: 'GARCILASO',
+  super2: 'CAVA',
+  super3: 'SAN BENITO',
 };
 
 // 👇 CAMBIA AQUÍ LAS CONTRASEÑAS
@@ -28,8 +28,19 @@ const PASSWORDS = {
 };
 
 const STORAGE_TIENDA_KEY = 'suma_tienda_guardada';
-const UNA_HORA_MS = 60 * 60 * 1000;
-const CUARENTA_Y_OCHO_HORAS_MS = 48 * 60 * 60 * 1000;
+// Tiempo que permanecen visibles los pedidos ya preparados (actual: 2 horas)
+const TIEMPO_BORRADO_MS = 24 * 60 * 60 * 1000;
+
+// Texto automático según TIEMPO_BORRADO_MS (ej: "2 horas", "1 hora", "30 minutos")
+const formatearDuracionBorrado = (ms) => {
+  const minutos = Math.round(ms / 60000);
+  if (minutos >= 60 && minutos % 60 === 0) {
+    const horas = minutos / 60;
+    return horas === 1 ? '1 hora' : `${horas} horas`;
+  }
+  return `${minutos} minutos`;
+};
+const TEXTO_TIEMPO_BORRADO = formatearDuracionBorrado(TIEMPO_BORRADO_MS);
 
 function LogoSuma({ className = 'w-11 h-11' }) {
   return (
@@ -84,17 +95,10 @@ export default function App() {
   const [mensaje, setMensaje] = useState('');
   const [ahora, setAhora] = useState(Date.now());
   const [sonidoActivo, setSonidoActivo] = useState(true);
-  const [limpiandoTienda, setLimpiandoTienda] = useState(false);
-
   const finChatRef = useRef(null);
-  const sonidoActivoRef = useRef(sonidoActivo);
-
-  useEffect(() => {
-    sonidoActivoRef.current = sonidoActivo;
-  }, [sonidoActivo]);
 
   const tocarAviso = () => {
-    if (!sonidoActivoRef.current) return;
+    if (!sonidoActivo) return;
     try {
       const ctx = new (window.AudioContext || window.webkitAudioContext)();
       const osc = ctx.createOscillator();
@@ -112,16 +116,11 @@ export default function App() {
 
   useEffect(() => {
     const cargarPedidos = async () => {
-      const limite48h = Date.now() - CUARENTA_Y_OCHO_HORAS_MS;
-      const { data, error } = await supabase
+      const { data } = await supabase
         .from('pedidos')
         .select('*')
-        .gte('creado_en', limite48h)
         .order('creado_en', { ascending: true });
-
-      if (!error && data) {
-        setPedidos(data);
-      }
+      if (data) setPedidos(data);
     };
 
     cargarPedidos();
@@ -151,7 +150,7 @@ export default function App() {
     return () => {
       supabase.removeChannel(canal);
     };
-  }, []);
+  }, [sonidoActivo]);
 
   useEffect(() => {
     const intervalo = setInterval(() => setAhora(Date.now()), 15000);
@@ -188,7 +187,7 @@ export default function App() {
   const enviarPedido = async (e) => {
     e.preventDefault();
     const texto = mensaje.trim();
-    if (!texto || !tiendaActiva) return;
+    if (!texto) return;
 
     setMensaje('');
     const { data, error } = await supabase
@@ -217,49 +216,13 @@ export default function App() {
     }
   };
 
-  const borrarPedido = async (pedido) => {
-    if (tiendaActiva !== 'super1' && pedido.tienda !== tiendaActiva) {
-      alert('Solo puedes borrar pedidos de tu propia tienda.');
-      return;
-    }
-
-    const { error } = await supabase
-      .from('pedidos')
-      .delete()
-      .eq('id', pedido.id)
-      .eq('tienda', pedido.tienda);
-
+  const borrarPedido = async (id) => {
+    const { error } = await supabase.from('pedidos').delete().eq('id', id);
     if (error) {
       alert('No se pudo borrar el pedido: ' + error.message);
       return;
     }
-    setPedidos((prev) => prev.filter((p) => p.id !== pedido.id));
-  };
-
-  const limpiarMiTienda = async () => {
-    // Solo las tiendas (super2 / super3) pueden limpiar lo suyo; Central no borra columnas ajenas
-    if (tiendaActiva !== 'super2' && tiendaActiva !== 'super3') return;
-
-    const tiendaObjetivo = tiendaActiva;
-    const nombre = NOMBRES_TIENDAS[tiendaObjetivo];
-    const ok = window.confirm(
-      `¿Seguro que quieres borrar TODOS los pedidos de ${nombre}? Solo se borrarán los de tu tienda.`
-    );
-    if (!ok) return;
-
-    setLimpiandoTienda(true);
-    const { error } = await supabase
-      .from('pedidos')
-      .delete()
-      .eq('tienda', tiendaObjetivo);
-    setLimpiandoTienda(false);
-
-    if (error) {
-      alert('No se pudieron borrar los pedidos: ' + error.message);
-      return;
-    }
-
-    setPedidos((prev) => prev.filter((p) => p.tienda !== tiendaObjetivo));
+    setPedidos((prev) => prev.filter((p) => p.id !== id));
   };
 
   const togglePreparado = async (pedido) => {
@@ -272,29 +235,22 @@ export default function App() {
       )
     );
 
-    const { error } = await supabase
+    await supabase
       .from('pedidos')
       .update({ preparado: nuevoEstado, preparado_en: preparadoEn })
       .eq('id', pedido.id);
-
-    if (error) {
-      alert('No se pudo actualizar el estado: ' + error.message);
-    }
   };
 
   const pedidosVigentes = pedidos.filter((p) => {
-    if (p.creado_en && ahora - p.creado_en >= CUARENTA_Y_OCHO_HORAS_MS) {
-      return false;
-    }
     if (!p.preparado || !p.preparado_en) return true;
-    return ahora - p.preparado_en < UNA_HORA_MS;
+    return ahora - p.preparado_en < TIEMPO_BORRADO_MS;
   });
 
   const formatearHora = (ts) =>
     new Date(ts).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
 
   const minutosRestantes = (preparadoEn) => {
-    const restante = UNA_HORA_MS - (ahora - preparadoEn);
+    const restante = TIEMPO_BORRADO_MS - (ahora - preparadoEn);
     return Math.max(1, Math.ceil(restante / 60000));
   };
 
@@ -397,20 +353,6 @@ export default function App() {
               {sonidoActivo ? <Volume2 className="w-4 h-4 text-[#E31E24]" /> : <VolumeX className="w-4 h-4" />}
             </button>
           )}
-
-          {(tiendaActiva === 'super2' || tiendaActiva === 'super3') && (
-            <button
-              type="button"
-              onClick={limpiarMiTienda}
-              disabled={limpiandoTienda}
-              className="flex items-center gap-1.5 text-xs font-semibold text-[#E31E24] bg-red-50 hover:bg-red-100 border border-red-200 px-3 py-2 rounded-lg transition cursor-pointer disabled:opacity-60"
-              title={`Borrar todos los pedidos de ${NOMBRES_TIENDAS[tiendaActiva]}`}
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              {limpiandoTienda ? 'Limpiando...' : 'Limpiar tienda'}
-            </button>
-          )}
-
           <button
             onClick={cambiarTienda}
             className="flex items-center gap-1.5 text-xs font-semibold text-gray-700 bg-gray-100 hover:bg-gray-200 px-3 py-2 rounded-lg transition cursor-pointer"
@@ -419,10 +361,6 @@ export default function App() {
           </button>
         </div>
       </header>
-
-      <div className="bg-amber-50 border-b border-amber-200 px-4 py-1.5 text-center text-xs text-amber-900 font-medium">
-        Aviso: los pedidos se eliminan automáticamente de Supabase a las 48 h para mantener la base limpia.
-      </div>
 
       {tiendaActiva === 'super1' && (
         <main className="flex-1 p-3 grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-7xl w-full mx-auto">
@@ -481,110 +419,4 @@ export default function App() {
 
                   {preparados.length > 0 && (
                     <div className="pt-2 mt-2 border-t border-dashed border-gray-200 space-y-1">
-                      <div className="text-[11px] font-semibold uppercase text-gray-400 px-1">
-                        Ya preparados (desaparecen a la hora)
-                      </div>
-                      {preparados.map((item) => (
-                        <div
-                          key={item.id}
-                          onClick={() => togglePreparado(item)}
-                          className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-emerald-50/70 border border-emerald-200 cursor-pointer transition select-none"
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                            <span className="text-sm text-gray-500 line-through truncate">
-                              {item.producto}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <span className="text-[11px] text-emerald-700 font-medium flex items-center gap-0.5">
-                              <Clock className="w-3 h-3" /> {minutosRestantes(item.preparado_en)}m
-                            </span>
-                            <span className="text-[11px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded">
-                              Preparado
-                            </span>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </section>
-            );
-          })}
-        </main>
-      )}
-
-      {(tiendaActiva === 'super2' || tiendaActiva === 'super3') && (
-        <main className="flex-1 flex flex-col max-w-2xl w-full mx-auto bg-white border-x border-gray-200">
-          <div className="flex-1 p-4 space-y-2.5 overflow-y-auto bg-[#F5F6F7]">
-            {pedidosVigentes.filter((p) => p.tienda === tiendaActiva).length === 0 && (
-              <div className="text-center text-gray-400 text-sm my-auto py-12">
-                Escribe abajo lo que necesites pedir a {NOMBRES_TIENDAS.super1} y pulsa <strong>Intro</strong>.
-              </div>
-            )}
-
-            {pedidosVigentes
-              .filter((p) => p.tienda === tiendaActiva)
-              .sort((a, b) => a.creado_en - b.creado_en)
-              .map((item) => (
-                <div key={item.id} className="flex justify-end">
-                  <div
-                    className={`max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2 shadow-sm border relative group ${
-                      item.preparado
-                        ? 'bg-emerald-50 border-emerald-200 text-gray-800'
-                        : 'bg-white border-gray-200 text-gray-900'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <p className="text-sm sm:text-base font-medium break-words">{item.producto}</p>
-                      <button
-                        type="button"
-                        onClick={() => borrarPedido(item)}
-                        title="Borrar pedido"
-                        className="text-gray-400 hover:text-[#E31E24] p-0.5 rounded transition cursor-pointer shrink-0"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                    <div className="flex items-center justify-end gap-2 mt-1 text-[11px]">
-                      <span className="text-gray-400">{formatearHora(item.creado_en)}</span>
-                      {item.preparado ? (
-                        <span className="text-emerald-700 font-semibold flex items-center gap-0.5">
-                          <Check className="w-3.5 h-3.5" /> Preparado
-                        </span>
-                      ) : (
-                        <span className="text-amber-600 font-medium">Pendiente en central</span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              ))}
-            <div ref={finChatRef} />
-          </div>
-
-          <form
-            onSubmit={enviarPedido}
-            className="p-3 bg-white border-t border-gray-200 flex items-center gap-2"
-          >
-            <input
-              type="text"
-              value={mensaje}
-              onChange={(e) => setMensaje(e.target.value)}
-              placeholder="Escribe producto y cantidad y pulsa Intro..."
-              className="flex-1 bg-[#F5F6F7] border border-gray-300 rounded-full px-4 py-2.5 text-sm sm:text-base focus:outline-none focus:border-[#E31E24] focus:bg-white"
-              autoFocus
-            />
-            <button
-              type="submit"
-              className="bg-[#E31E24] hover:bg-red-700 text-white p-3 rounded-full transition cursor-pointer shrink-0"
-              title="Enviar pedido"
-            >
-              <Send className="w-4 h-4" />
-            </button>
-          </form>
-        </main>
-      )}
-    </div>
-  );
-}
+                      <div className="text-[11px] font-semibold uppercase
